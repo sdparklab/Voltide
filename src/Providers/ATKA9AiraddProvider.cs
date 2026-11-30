@@ -50,11 +50,31 @@ namespace Voltide.Providers
     /// other constant 0x64 fields without running the battery down; wiring it as a
     /// fallback could silently turn a capacity constant into a reading. The 0x04
     /// query above is the verified path.
+    ///
+    /// F1 Extreme 探索版 (PID 0x1031, "ATK 8K Dongle Light Version", mfg Compx,
+    /// verified 2026-11-30): a different dongle design — it adds FF03/FF05
+    /// (8-byte) and FF06 (49-byte) vendor collections next to the 17-byte FF02
+    /// one, and exposes a keyboard collection too — but the FF02 frame is
+    /// byte-for-byte the A9 Air's. Live capture at 15%, 3545 mV, discharging:
+    ///
+    ///   08 04 00 00 00 02 0F 00 0D D9 00 00 00 00 00 00 52
+    ///                     ^^ ^^ ^^^^^                  ^^
+    ///                     |  |  |                      +-- checksum
+    ///                     |  |  +------------------------- millivolts (0x0DD9)
+    ///                     |  +---------------------------- charging flag
+    ///                     +------------------------------- percent (0x0F = 15)
+    ///
+    /// Like the A9 Air it stays silent while the mouse sleeps: the first ~280
+    /// queries went unanswered until the mouse was moved, so "设备休眠" here is the
+    /// normal idle state, not a protocol mismatch.
+    ///
+    /// The FF04 feature report 0x06 on this dongle answered
+    /// 06 00 00 64 64 64 C2 84 while the verified level was 15%, which settles the
+    /// open question above: byte 3 (0x64) is a constant, NOT the percentage.
     /// </summary>
     public class AtkMouseProvider : IDeviceProvider
     {
         private const ushort AtkVid = 0x373B;
-        private const ushort A9AirPid = 0x1278;
         private const ushort VendorPage = 0xFF02;
 
         private const int FrameSize = 17;
@@ -66,18 +86,43 @@ namespace Voltide.Providers
         private const int ChargingIndex = 7;
         private const int MillivoltIndex = 8;
 
+        /// <summary>
+        /// Model table. 0x1262 is the N9V2 headset dongle and is absent on purpose.
+        /// Both mouse dongles hang a 17-byte vendor collection off usage page 0xFF02
+        /// and answer the same 0x08/0x04 query, so only the label differs.
+        /// </summary>
+        private static bool TryModel(ushort pid, out string model, out string name, out string shortModel)
+        {
+            switch (pid)
+            {
+                case 0x1278:
+                    model = "A9 AIR+"; name = "ATK A9 Air 大师+"; shortModel = "A9 AIR+";
+                    return true;
+                case 0x1031:
+                    model = "F1 Extreme"; name = "ATK 烈空 F1 Extreme"; shortModel = "F1 EXT";
+                    return true;
+                default:
+                    model = null; name = null; shortModel = null;
+                    return false;
+            }
+        }
+
         public string Name { get { return "ATK HID"; } }
 
         public List<DeviceInfo> Discover(List<HidDeviceInfo> catalog)
         {
             List<DeviceInfo> found = new List<DeviceInfo>();
             List<HidDeviceInfo> all = catalog;
+            if (all == null) return found;
 
             Dictionary<string, HidDeviceInfo> candidates = new Dictionary<string, HidDeviceInfo>();
             foreach (HidDeviceInfo h in all)
             {
                 if (h.VendorId != AtkVid) continue;
-                if (h.ProductId != A9AirPid) continue;       // 1262 is the headset dongle
+
+                string model, name, shortModel;
+                if (!TryModel(h.ProductId, out model, out name, out shortModel)) continue;
+
                 if (h.UsagePage != VendorPage) continue;     // vendor collection
                 if (h.InputReportLength != FrameSize) continue;
                 if (h.OutputReportLength != FrameSize) continue;
@@ -90,12 +135,15 @@ namespace Voltide.Providers
             {
                 HidDeviceInfo h = kv.Value;
 
+                string model, name, shortModel;
+                TryModel(h.ProductId, out model, out name, out shortModel);
+
                 DeviceInfo d = new DeviceInfo();
                 d.Id = "atk-" + kv.Key;
                 d.Brand = "ATK";
-                d.Model = "A9 AIR+";
-                d.Name = "ATK A9 Air 大师+";
-                d.ShortModel = "A9 AIR+";
+                d.Model = model;
+                d.Name = name;
+                d.ShortModel = shortModel;
                 d.Kind = DeviceKind.Mouse;
                 d.VendorId = h.VendorId;
                 d.ProductId = h.ProductId;

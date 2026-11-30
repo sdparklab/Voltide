@@ -46,6 +46,7 @@
 | 罗技 Logitech | G304 / GPW3 / M750M / G102 / Unifying | VID `046D` | HID++ 2.0 |
 | 迈丛 MCHOSE | K99 v2、G75 Pro | `3554:FA09` | 20 字节帧 |
 | 迈丛 MCHOSE | Z75S | `258A:01BB` | 20 字节帧 |
+| 迈丛 MCHOSE | G98 V2 | `41E4:2004` | 20 字节帧 |
 | 迈丛 MCHOSE | K7 V2 Ultra+ | `3837:1014` | 64 字节 |
 | 迈丛 MCHOSE | A5 V3 | VID `3837` | 65 字节 Feature |
 | 迈丛 MCHOSE | A7 Ultra | VID `5253` | 厂商自定义 |
@@ -55,6 +56,7 @@
 | 雷蛇 Razer | 毒蝰、炼狱蝰蛇、巴塞利斯蛇等 24 款无线鼠标 | VID `1532` | 91 字节 Feature |
 | 雷蛇 Razer | 旋风黑鲨 V2 专业版 | `1532:0555` | 64 字节音频通道 |
 | ATK | A9 Air 大师+ / F1 V3 Ultimate+ | `373B:1278` | 17 字节，和校验 0x4D |
+| ATK | 烈空 F1 Extreme 探索版 | `373B:1031` | 17 字节，和校验 0x4D |
 | ATK | N9 V2 Ultimate（耳机） | `373B:1262` | 64 字节，report 0x55 |
 | VXE | R1 | `373B:10C9` | 17 字节（Compx 方案） |
 | 泰度 TAIDU | TSG809 | VID `A8A5` | 厂商自定义 |

@@ -23,10 +23,22 @@ namespace Voltide.Providers
     ///                                ^^ ^^
     ///                                |  +-- percent (0x64 = 100)
     ///                                +----- payload length
+    ///
+    /// G98 V2 (verified 2026-11-30): the receiver is a SINOWEALTH part that
+    /// enumerates as VID 0x41E4, PID 0x2004, product string "MCHOSE 2.4G
+    /// Wireless". Its vendor collection (usage page 0xFF02, 20-byte both ways)
+    /// speaks the exact same frame; only the USB identity is new. Live capture
+    /// at 55%:
+    ///
+    ///   13 4A 01 00 02 37 00 00 00 00 00 00 00 00 00 00 00 00 00 97
+    ///                    ^^                                       ^^
+    ///                    +-- percent (0x37 = 55)                  +-- checksum
     /// </summary>
     public class MchoseProvider : IDeviceProvider
     {
         private const ushort MchoseVid = 0x3554;
+        private const ushort SinowealthVid = 0x41E4;   // G98 V2 receiver
+        private const ushort G98V2Pid = 0x2004;
         private const byte ReportId = 0x13;
         private const byte CmdBattery = 0x4A;
 
@@ -41,7 +53,9 @@ namespace Voltide.Providers
             {
                 // Z75S uses a SINOWEALTH receiver (258A:01BB) with the same 20-byte protocol.
                 bool z75s = h.VendorId == 0x258A && h.ProductId == 0x01BB;
-                if (h.VendorId != MchoseVid && !z75s) continue;
+                // G98 V2 uses a SINOWEALTH receiver under the 41E4 VID (same 20-byte protocol).
+                bool g98 = h.VendorId == SinowealthVid && h.ProductId == G98V2Pid;
+                if (h.VendorId != MchoseVid && !z75s && !g98) continue;
                 if (h.UsagePage != 0xFF02) continue;      // vendor collection
                 if (h.InputReportLength != 20) continue;
                 if (h.OutputReportLength != 20) continue;
@@ -217,6 +231,12 @@ namespace Voltide.Providers
         {
             if (device.VendorId == 0x258A && device.ProductId == 0x01BB) return "Z75S";
 
+            // The G98 V2 receiver only reports "MCHOSE 2.4G Wireless", which would
+            // degrade to the model name "2.4G Wireless" below. Map it first. The
+            // 0xFA09 receiver is deliberately NOT mapped here: G75 Pro / GX87 share
+            // it and do send a usable product string, so it stays a fallback.
+            if (device.VendorId == SinowealthVid && device.ProductId == G98V2Pid) return "G98 V2";
+
             string product = device.ProductName;
 
             if (!string.IsNullOrWhiteSpace(product) &&
@@ -229,11 +249,8 @@ namespace Voltide.Providers
                 if (product.Length > 0) return product;
             }
 
-            switch (device.ProductId)
-            {
-                case 0xFA09: return "K99 v2";
-                default: return "Keyboard";
-            }
+            if (device.ProductId == 0xFA09) return "K99 v2";
+            return "Keyboard";
         }
     }
 }

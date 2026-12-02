@@ -582,12 +582,12 @@ namespace Voltide.UI
                     ? (shown.Value >= 100 ? "Full" : shown.Value.ToString() + "%")
                     : "--";
 
-                // Three states only: charging, discharging, asleep. A device that is
-                // awake but has not answered yet is shown as asleep — the distinction
-                // meant nothing to the reader and only added a fourth look.
+                // Keep the status set small: full, charging, discharging, asleep.
+                // A device that is awake but has not answered yet is shown as asleep.
                 // Charging outranks the other states: a wired device can report no percentage
                 // while charging, and calling that "asleep" was wrong.
-                if (r.Charging) t.Status = "电池充电中";
+                if (r.Full) t.Status = "电池已充满";
+                else if (r.Charging) t.Status = "电池充电中";
                 else if (r.Sleeping || !r.Online || !r.Percent.HasValue) t.Status = "设备休眠中";
                 else if (!r.ChargingKnown) t.Status = "充电状态未知";
                 else t.Status = "电池放电中";

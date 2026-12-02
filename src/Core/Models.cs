@@ -43,6 +43,7 @@ namespace Voltide.Core
         public int? Percent;          // null = unknown
         public BatteryLevel Level;
         public bool Charging;
+        public bool Full;
         public bool ChargingKnown = true;   // false when the reply could not confirm it
         public bool Online;
         /// <summary>

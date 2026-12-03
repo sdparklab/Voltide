@@ -122,8 +122,6 @@ public interface IDeviceProvider
 
 无需安装、无后台服务、无需管理员权限。
 
-真机验证：运行 `Voltide-Test.exe --test` 可读取真实硬件，并在控制台输出已识别设备的电量。
-
 ![托盘菜单](docs/tray-menu.png)
 
 *托盘菜单列出每台设备及其当前电量，并提供刷新间隔与开机自启开关。*

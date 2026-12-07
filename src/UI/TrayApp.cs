@@ -25,6 +25,13 @@ namespace Voltide.UI
         // A second right-click replaces the popup instead of stacking another copy.
         private TrayMenuForm _menuForm;
 
+        // The tray badge is redrawn whenever the reading changes. The previous icon
+        // stays alive for one more round: the shell paints from the handle it was
+        // given, so disposing it in the same tick leaves a blank slot behind.
+        private Icon _badge;
+        private Icon _badgeRetired;
+        private string _badgeKey;
+
 
         internal static readonly Color MenuMuted = Color.FromArgb(135, 135, 135); // card status line
 
@@ -47,7 +54,8 @@ namespace Voltide.UI
             IntPtr handle = _form.Handle;
 
             _tray = new NotifyIcon();
-            _tray.Icon = IconFactory.ToIcon(32);
+            _badge = IconFactory.ToBadgeIcon(16, null, false, DeviceKind.Unknown);
+            _tray.Icon = _badge;
             _tray.Text = "Voltide";   // Windows tooltip on hover
             _tray.Visible = true;
 
@@ -81,12 +89,14 @@ namespace Voltide.UI
         }
 
         /// <summary>
-        /// The panel's own cadence while it is open; a slow trickle while hidden in the
-        /// tray so a sleeping mouse is not woken every 15 seconds for nothing.
+        /// The panel's own cadence while it is open; a slower trickle while hidden in the
+        /// tray so a sleeping mouse is not woken every 15 seconds for nothing. Sixty is
+        /// the compromise: the badge is on screen all the time now, and a number that
+        /// lags five minutes reads as broken.
         /// </summary>
         private void ApplyInterval()
         {
-            int seconds = _form.Visible ? _form.RefreshSeconds : 300;
+            int seconds = _form.Visible ? _form.RefreshSeconds : 60;
             if (_timer.Interval != seconds * 1000) _timer.Interval = seconds * 1000;
         }
 
@@ -293,9 +303,11 @@ namespace Voltide.UI
 
                 try
                 {
+                    List<DeviceSnapshot> snaps = _manager.Snapshot();
                     _form.BeginInvoke(new MethodInvoker(delegate
                     {
-                        _form.UpdateSnapshot(_manager.Snapshot());
+                        _form.UpdateSnapshot(snaps);
+                        UpdateBadge(snaps);
                     }));
                 }
                 catch
@@ -308,6 +320,55 @@ namespace Voltide.UI
                     RefreshNow();
                 }
             });
+        }
+
+        // ---------------------------------------------------------- tray readout
+
+        /// <summary>
+        /// Puts the percentage on the tray icon itself, so the level is readable without
+        /// opening the panel. The first device that actually reports a percentage wins;
+        /// with no reading at all the badge shows "--".
+        /// </summary>
+        private void UpdateBadge(List<DeviceSnapshot> snaps)
+        {
+            DeviceSnapshot pick = null;
+            int devices = 0;
+
+            if (snaps != null)
+            {
+                foreach (DeviceSnapshot s in snaps)
+                {
+                    if (s == null || s.Reading == null) continue;
+                    devices++;
+                    if (pick == null && s.Reading.Percent.HasValue) pick = s;
+                }
+                if (pick == null && snaps.Count > 0) pick = snaps[0];
+            }
+
+            int? percent = (pick != null && pick.Reading != null) ? pick.Reading.Percent : null;
+            bool charging = pick != null && pick.Reading != null && pick.Reading.Charging;
+            DeviceKind kind = (pick != null && pick.Info != null) ? pick.Info.Kind : DeviceKind.Unknown;
+
+            string key = (percent.HasValue ? percent.Value.ToString() : "-") +
+                         (charging ? "c" : "d") + ((int)kind).ToString();
+            if (key == _badgeKey) return;
+            _badgeKey = key;
+
+            Icon next = IconFactory.ToBadgeIcon(16, percent, charging, kind);
+
+            if (_badgeRetired != null) _badgeRetired.Dispose();
+            _badgeRetired = _badge;
+            _badge = next;
+            _tray.Icon = _badge;
+
+            string tip;
+            if (pick == null) tip = "Voltide · 未检测到设备";
+            else if (!percent.HasValue) tip = pick.Info.Name + " · 无读数";
+            else tip = pick.Info.Name + " · " + percent.Value + "%" + (charging ? "（充电中）" : "");
+            if (devices > 1) tip += "  共 " + devices + " 台";
+
+            if (tip.Length > 63) tip = tip.Substring(0, 63);
+            try { _tray.Text = tip; } catch { }
         }
 
         public void ShowPanel()

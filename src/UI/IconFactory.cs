@@ -3,8 +3,10 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Drawing.Text;
 using System.IO;
 using System.Runtime.InteropServices;
+using Voltide.Core;
 
 namespace Voltide.UI
 {
@@ -108,6 +110,218 @@ namespace Voltide.UI
                 DestroyIcon(handle);
                 return icon;
             }
+        }
+
+        // ------------------------------------------------------------ tray badge
+
+        /// <summary>
+        /// The tray badge: a small device silhouette, the percentage as digits, and a
+        /// level bar. The static logo told the tray nothing - the number was only visible
+        /// after opening the panel, which defeats the point of a status icon; the glyph
+        /// says which device the number belongs to once more than one is paired.
+        /// </summary>
+        public static Bitmap RenderBadge(int size, int? percent, bool charging, DeviceKind kind)
+        {
+            // The shell gives the tray sixteen logical pixels and nothing more, so the
+            // only lever left is how well those pixels are spent: drawing at 4x and
+            // letting bicubic do the reduction keeps the strokes smooth where a 16 px
+            // DrawString snaps them to whole pixels.
+            const int Supersample = 4;
+            int canvas = size * Supersample;
+
+            Bitmap buffer = new Bitmap(canvas, canvas, PixelFormat.Format32bppPArgb);
+
+            using (Graphics g = Graphics.FromImage(buffer))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.AntiAlias;
+                g.Clear(Color.Transparent);
+                DrawBadge(g, canvas, percent, charging, kind);
+            }
+
+            Bitmap bmp = new Bitmap(size, size, PixelFormat.Format32bppPArgb);
+
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.SmoothingMode = SmoothingMode.HighQuality;
+                g.DrawImage(buffer, new Rectangle(0, 0, size, size));
+            }
+
+            buffer.Dispose();
+            return bmp;
+        }
+
+        private static void DrawBadge(Graphics g, int canvas, int? percent, bool charging, DeviceKind kind)
+        {
+            bool known = percent.HasValue;
+            int value = known ? percent.Value : 0;
+            if (value < 0) value = 0;
+            if (value > 100) value = 100;
+
+            string text = known ? value.ToString() : "--";
+            Color ink = !known ? Color.FromArgb(170, 170, 170)
+                       : charging ? AccentGreen
+                       : LevelColor(value);
+
+            float u = canvas / 16f;
+
+            // No level bar. It cost 2.6 of sixteen pixels to repeat what the digits
+            // already say; the number gets that height back and the badge reads as a
+            // number first, a decoration second.
+            float textBand = canvas - 0.4f * u;
+
+            // Three digits plus a silhouette will not share sixteen pixels: when
+            // the number needs the whole box it wins, and the glyph steps aside.
+            bool glyph = text.Length < 3 &&
+                         (kind == DeviceKind.Mouse || kind == DeviceKind.Keyboard
+                          || kind == DeviceKind.Headset);
+
+            float glyphX = 0.25f * u;
+            float glyphW = 4.0f * u;
+            float glyphH = 6.6f * u;
+            float glyphY = (textBand - glyphH) * 0.5f;
+
+            float textX = glyph ? glyphX + glyphW + 0.3f * u : 0f;
+            float avail = canvas - textX - 0.2f * u;
+
+            // Shrink until the digits fit. "100" needs three glyphs in a
+            // sixteen-pixel box, and a clipped "10" reads as ten percent.
+            float fontPx = 15f * u;
+            Font font = null;
+            SizeF box = SizeF.Empty;
+
+            for (int guard = 0; guard < 7; guard++)
+            {
+                font = new Font("Segoe UI", fontPx, FontStyle.Bold, GraphicsUnit.Pixel);
+                box = g.MeasureString(text, font);
+                if (box.Width <= avail && box.Height <= textBand) break;
+                font.Dispose();
+                font = null;
+                fontPx *= 0.88f;
+            }
+            if (font == null)
+            {
+                font = new Font("Segoe UI", 6f * u, FontStyle.Bold, GraphicsUnit.Pixel);
+            }
+
+            using (font)
+            using (StringFormat fmt = new StringFormat())
+            {
+                // Draw inside a fixed box and let the formatter centre it: deriving
+                // an origin from MeasureString drifted right by a pixel or two.
+                fmt.Alignment = StringAlignment.Center;
+                fmt.LineAlignment = StringAlignment.Center;
+                fmt.FormatFlags = StringFormatFlags.NoWrap;
+
+                RectangleF band = new RectangleF(textX, 0f, canvas - textX, textBand);
+
+                // A soft shadow keeps the digits readable on a light taskbar.
+                using (SolidBrush shadow = new SolidBrush(Color.FromArgb(45, 0, 0, 0)))
+                    g.DrawString(text, font, shadow,
+                        new RectangleF(textX + 0.55f * u, 0.55f * u, canvas - textX, textBand), fmt);
+
+                using (SolidBrush brush = new SolidBrush(ink))
+                    g.DrawString(text, font, brush, band, fmt);
+            }
+
+            if (glyph) DrawKindGlyph(g, kind, glyphX, glyphY, glyphW, glyphH, ink);
+        }
+
+        /// <summary>
+        /// A silhouette small enough to sit beside the digits. The mouse is a tapered
+        /// body with the cable hooking up and to the left - the shape people already
+        /// read as "mouse" from a settings screen, rather than a bare capsule.
+        /// </summary>
+        private static void DrawKindGlyph(Graphics g, DeviceKind kind, float x, float y, float w, float h, Color ink)
+        {
+            CompositingMode mode = g.CompositingMode;
+
+            using (SolidBrush brush = new SolidBrush(ink))
+            {
+                if (kind == DeviceKind.Mouse)
+                {
+                    float bw = w * 0.92f;          // three pixels of body: the cord idea died here, at 16 px
+                    float bh = h * 0.94f;          // it read as a slash through the number
+                    float bx = x + (w - bw) * 0.5f;
+                    float by = y + (h - bh) * 0.5f;
+
+                    float rTop = bw * 0.50f;
+                    float rBot = bw * 0.42f;
+
+                    using (GraphicsPath body = new GraphicsPath())
+                    {
+                        body.AddArc(bx, by, bw, bw, 180f, 180f);                       // dome
+                        body.AddLine(bx + bw, by + rTop, bx + bw, by + bh - rBot);     // right side
+                        body.AddArc(bx + bw - 2f * rBot, by + bh - 2f * rBot, 2f * rBot, 2f * rBot, 0f, 90f);
+                        body.AddLine(bx + bw - rBot, by + bh, bx + rBot, by + bh);     // bottom
+                        body.AddArc(bx, by + bh - 2f * rBot, 2f * rBot, 2f * rBot, 90f, 90f);
+                        body.AddLine(bx, by + bh - rBot, bx, by + rTop);               // left side
+                        body.CloseFigure();
+
+                        g.FillPath(brush, body);
+                    }
+
+                    // Two shallow notches do the work the cord could not: they read as
+                    // the button split on top and keep the shape from being a plain pill.
+                    g.CompositingMode = CompositingMode.SourceCopy;
+                    using (SolidBrush clear = new SolidBrush(Color.Transparent))
+                    {
+                        g.FillRectangle(clear, bx + bw * 0.44f, by + bw * 0.10f, bw * 0.12f, bh * 0.34f);
+                    }
+                    g.CompositingMode = mode;
+                }
+                else if (kind == DeviceKind.Keyboard)
+                {
+                    float kh = h * 0.62f;
+                    float top = y + (h - kh) / 2f;
+
+                    using (GraphicsPath body = RoundRect(x, top, w, kh, kh * 0.22f))
+                        g.FillPath(brush, body);
+
+                    g.CompositingMode = CompositingMode.SourceCopy;
+                    using (SolidBrush clear = new SolidBrush(Color.Transparent))
+                    {
+                        g.FillRectangle(clear, x + w * 0.14f, top + kh * 0.24f, w * 0.72f, kh * 0.16f);
+                        g.FillRectangle(clear, x + w * 0.14f, top + kh * 0.58f, w * 0.50f, kh * 0.16f);
+                    }
+                    g.CompositingMode = mode;
+                }
+                else if (kind == DeviceKind.Headset)
+                {
+                    using (Pen pen = new Pen(ink, Math.Max(1.1f, w * 0.24f)))
+                    {
+                        pen.StartCap = LineCap.Round;
+                        pen.EndCap = LineCap.Round;
+                        g.DrawArc(pen, x, y + h * 0.02f, w, h * 0.86f, 180f, 180f);
+                    }
+
+                    float cupW = Math.Max(1.2f, w * 0.32f);
+                    float cupH = Math.Max(2.2f, h * 0.38f);
+                    g.FillRectangle(brush, x, y + h * 0.54f, cupW, cupH);
+                    g.FillRectangle(brush, x + w - cupW, y + h * 0.54f, cupW, cupH);
+                }
+            }
+        }
+
+        public static Icon ToBadgeIcon(int size, int? percent, bool charging, DeviceKind kind)
+        {
+            using (Bitmap bmp = RenderBadge(size, percent, charging, kind))
+            {
+                IntPtr handle = bmp.GetHicon();
+                Icon icon = (Icon)Icon.FromHandle(handle).Clone();
+                DestroyIcon(handle);
+                return icon;
+            }
+        }
+        private static readonly Color AccentGreen = Color.FromArgb(116, 221, 124);  // #74dd7c
+
+        private static Color LevelColor(int percent)
+        {
+            if (percent >= 50) return AccentGreen;                          // #74dd7c
+            if (percent >= 20) return Color.FromArgb(251, 213, 132);        // #fbd584
+            return Color.FromArgb(252, 134, 132);                           // #fc8684
         }
 
         /// <summary>

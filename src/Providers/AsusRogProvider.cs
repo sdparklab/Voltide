@@ -14,7 +14,17 @@ namespace Voltide.Providers
     public class AsusRogProvider : IDeviceProvider
     {
         private const ushort AsusVid = 0x0B05;
-        private const ushort OmniReceiverPid = 0x1ACE;
+        // Receivers built on the same Omni-generation firmware. 1ACE is the classic
+        // Omni dongle; 1AD0 is the SPEEDNOVA 8K receiver, verified to answer with the
+        // identical collection layout (mi_02 col01/02/03 on FF02/FF00/FF01) and the
+        // same pair-list and battery frames.
+        private static readonly ushort[] ReceiverPids = new ushort[] { 0x1ACE, 0x1AD0 };
+
+        private static bool IsOmniReceiver(ushort pid)
+        {
+            foreach (ushort known in ReceiverPids) if (known == pid) return true;
+            return false;
+        }
         private const byte ReceiverReport = 0x01;
         private const byte KeyboardReport = 0x02;
         private const byte MouseReport = 0x03;
@@ -95,7 +105,7 @@ namespace Voltide.Providers
         private static byte IdentifyChannel(HidDeviceInfo h, out string receiverId)
         {
             receiverId = null;
-            if (h.VendorId != AsusVid || h.ProductId != OmniReceiverPid ||
+            if (h.VendorId != AsusVid || !IsOmniReceiver(h.ProductId) ||
                 h.InputReportLength < FrameSize || h.OutputReportLength < FrameSize ||
                 string.IsNullOrEmpty(h.Path)) return 0;
 
@@ -115,7 +125,7 @@ namespace Voltide.Providers
             // collections (e.g. &0000 / &0001 / &0002). Keep the instance prefix.
             int collection = parts[2].LastIndexOf('&');
             if (collection < 1) return 0;
-            receiverId = "asus-omni-1ACE-" + parts[2].Substring(0, collection).ToUpperInvariant();
+            receiverId = "asus-omni-" + h.ProductId.ToString("X4") + "-" + parts[2].Substring(0, collection).ToUpperInvariant();
             return report;
         }
 
@@ -292,6 +302,7 @@ namespace Voltide.Providers
                 case 0x1B18:
                 case 0x1B1A: return "KERIS II ACE";
                 case 0x1C0E: return "KERIS II ORIGIN";
+                case 0x1C6B: return "HARPE II ACE";
                 case 0x1A72: return "GLADIUS III AP";
                 case 0x1AD7: return "IMPACT III";
                 default: return "鼠标 " + pid.ToString("X4");

@@ -66,6 +66,7 @@ namespace Voltide.Core
             _providers.Add(new LeadjoyProvider());
             _providers.Add(new RazerProvider());
             _providers.Add(new HeadsetProvider());
+            _providers.Add(new RoyuanKeyboardProvider());
         }
 
         public List<DeviceSnapshot> Snapshot()

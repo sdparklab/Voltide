@@ -44,12 +44,28 @@ namespace Voltide.Providers
     /// The receiver echoes the query frame back (same report id and opcode, all
     /// zero payload) before the real reply, so the echo has to be skipped or the
     /// battery field would be read out of our own query.
+    ///
+    /// R1 Pro (Dragonfly) reports the same 17-byte frame from a different USB ID:
+    /// dongle 3554:F58A, wired 3554:F58C. Both IDs are registered for the same
+    /// frame shape in Linux's hid-kysona.c, whose battery request
+    /// "08 04 … 49" is exactly our (0x4D - sum) checksum. The VID differs from
+    /// the R1 Star Flash above, so both have to be matched explicitly.
     /// </summary>
     public class VxeProvider : IDeviceProvider
     {
         private const ushort CompxVid = 0x373B;
         private const ushort R1StarFlashPid = 0x10C9;
         private const ushort VendorPage = 0xFF02;
+
+        // VXE's own ID space, shared with MCHOSE / IMECOO dongles built on the
+        // same chipset. Matched by PID, so it cannot collide with theirs.
+        private const ushort VxeVid = 0x3554;
+        private const ushort R1ProDonglePid = 0xF58A;
+        private const ushort R1ProWiredPid = 0xF58C;
+
+        // VGN (VXE's parent brand) 蜻蜓 F1 MOBA dongle: same Compx chipset and
+        // the same 17-byte frame, only the PID differs. Verified 2026-11-20.
+        private const ushort VgnF1MobaPid = 0xF503;
 
         private const int FrameSize = 17;
         private const byte ReportId = 0x08;
@@ -71,12 +87,9 @@ namespace Voltide.Providers
             List<string> order = new List<string>();
             foreach (HidDeviceInfo h in catalog)
             {
-                if (h.VendorId != CompxVid) continue;
-                if (h.ProductId != R1StarFlashPid) continue;
-                if (h.UsagePage != VendorPage) continue;
-                if (h.InputReportLength != FrameSize) continue;   // 20-byte sibling is silent
-                if (h.OutputReportLength != FrameSize) continue;
-                if (string.IsNullOrEmpty(h.Path)) continue;
+                string model;
+                string display;
+                if (!Match(h, out model, out display)) continue;
 
                 string key = h.VendorId.ToString("X4") + ":" + h.ProductId.ToString("X4");
                 if (candidates.ContainsKey(key)) continue;
@@ -87,13 +100,16 @@ namespace Voltide.Providers
             foreach (string key in order)
             {
                 HidDeviceInfo h = candidates[key];
+                string model;
+                string display;
+                Match(h, out model, out display);
 
                 DeviceInfo d = new DeviceInfo();
                 d.Id = "vxe-" + key;
-                d.Brand = "VXE";
-                d.Model = "R1";
-                d.ShortModel = "R1";
-                d.Name = "VXE R1 星闪版";
+                d.Brand = h.ProductId == VgnF1MobaPid ? "VGN" : "VXE";
+                d.Model = model;
+                d.ShortModel = model;
+                d.Name = display;
                 d.Kind = DeviceKind.Mouse;
                 d.VendorId = h.VendorId;
                 d.ProductId = h.ProductId;
@@ -102,6 +118,52 @@ namespace Voltide.Providers
                 found.Add(d);
             }
             return found;
+        }
+
+        /// <summary>
+        /// The two families share a frame but not a USB ID. The 20-byte sibling
+        /// collection some dongles expose is silent, so it is filtered out here
+        /// rather than at read time.
+        /// </summary>
+        private static bool Match(HidDeviceInfo h, out string model, out string display)
+        {
+            model = null;
+            display = null;
+
+            if (h.UsagePage != VendorPage) return false;
+            if (h.InputReportLength != FrameSize) return false;
+            if (h.OutputReportLength != FrameSize) return false;
+            if (string.IsNullOrEmpty(h.Path)) return false;
+
+            if (h.VendorId == CompxVid && h.ProductId == R1StarFlashPid)
+            {
+                model = "R1";
+                display = "VXE R1 星闪版";
+                return true;
+            }
+
+            if (h.VendorId == VxeVid && h.ProductId == R1ProDonglePid)
+            {
+                model = "R1 Pro";
+                display = "VXE R1 Pro";
+                return true;
+            }
+
+            if (h.VendorId == VxeVid && h.ProductId == R1ProWiredPid)
+            {
+                model = "R1 Pro";
+                display = "VXE R1 Pro（有线）";
+                return true;
+            }
+
+            if (h.VendorId == VxeVid && h.ProductId == VgnF1MobaPid)
+            {
+                model = "蜻蜓 F1 MOBA";
+                display = "VGN 蜻蜓 F1 MOBA";
+                return true;
+            }
+
+            return false;
         }
 
         public DeviceReading Read(DeviceInfo device)
@@ -157,7 +219,10 @@ namespace Voltide.Providers
                     r.Level = BatteryMath.FromPercent(level);
                     r.Charging = resp[ChargingIndex] == 0x01;
                     r.Online = true;
-                    r.Detail = millivolts > 0 ? "2.4G " + millivolts + " mV" : "2.4G";
+
+                    // Wired mode is a separate USB ID, not a flag in the frame.
+                    string link = device.ProductId == R1ProWiredPid ? "USB 有线" : "2.4G";
+                    r.Detail = millivolts > 0 ? link + " " + millivolts + " mV" : link;
                 }
             }
             catch (Exception ex)

@@ -10,11 +10,37 @@ namespace Voltide.Providers
     /// ROG Omni (0B05:1ACE) exposes three vendor HID collections on interface 02.
     /// Report 01 lists the paired devices; reports 02 and 03 address them separately.
     /// See docs/rog-omni.md for the reply layouts and captured examples.
+    ///
+    /// The Gladius III Wireless AimPoint (0B05:1A72) ships its own dongle instead
+    /// and does not speak that multichannel protocol. It exposes one vendor
+    /// collection (usage page 0xFF01, 65-byte reports) and answers the mouse
+    /// battery query with the same 0x12 family, verified 2026-11-20:
+    ///
+    ///   query  : 03 12 07 (report id, family 0x12, mouse battery); any report id
+    ///            reaches it, the dongle only has the mouse paired
+    ///   reply  : 00 12 07 00 00 34 03 0A DA 0E 00
+    ///             ^^ ^^           ^^  ^  ^^^^^ ^
+    ///             |  |            |   |  |     +-- charge flag: 0x00 on battery,
+    ///             |  |            |   |  |         0x01 with the USB cable in
+    ///             |  |            |   |  +-------- battery millivolts, little
+    ///             |  |            |   |            endian (0x0EDA = 3802 mV)
+    ///             |  |            |   +----------- constant 0x0A, unknown
+    ///             |  |            +--------------- status/flags 0x03, unknown
+    ///             |  +---------------------------- percent (0x34 = 52)
+    ///             +------------------------------- 0x12 0x07 echo
+    ///
+    ///   The reply starts with 0x00 rather than the report id the request used,
+    ///   so the reply-id check below accepts either.
+    ///
+    /// Unsupported opcodes answer 00 FF AA instead of an error, which is why the
+    /// query checks the echoed family and command rather than just "got bytes".
     /// </summary>
     public class AsusRogProvider : IDeviceProvider
     {
         private const ushort AsusVid = 0x0B05;
         private const ushort OmniReceiverPid = 0x1ACE;
+        private const ushort GladiusWirelessPid = 0x1A72;
+        private const ushort GladiusWiredPid = 0x1A70;
         private const byte ReceiverReport = 0x01;
         private const byte KeyboardReport = 0x02;
         private const byte MouseReport = 0x03;
@@ -29,6 +55,7 @@ namespace Voltide.Providers
             public HidDeviceInfo Channel;
             public byte ReportId;
             public DeviceReading LegacyReading;
+            public bool Standalone;
         }
 
         public AsusRogProvider()
@@ -45,6 +72,16 @@ namespace Voltide.Providers
 
         public List<DeviceInfo> Discover(List<HidDeviceInfo> catalog)
         {
+            var found = new List<DeviceInfo>();
+
+            // Standalone 2.4G dongle first: it exposes no Omni channels, so
+            // IdentifyChannel would never see it.
+            foreach (HidDeviceInfo h in catalog)
+            {
+                if (!IsStandaloneDongle(h)) continue;
+                found.Add(CreateStandaloneDevice(h));
+            }
+
             var receivers = new SortedDictionary<string, HidDeviceInfo[]>(StringComparer.Ordinal);
             foreach (HidDeviceInfo h in catalog)
             {
@@ -58,7 +95,6 @@ namespace Voltide.Providers
                 channels[reportId] = h;
             }
 
-            var found = new List<DeviceInfo>();
             foreach (var receiver in receivers)
             {
                 HidDeviceInfo[] channels = receiver.Value;
@@ -90,6 +126,41 @@ namespace Voltide.Providers
         {
             OmniDevice omni = (OmniDevice)device;
             return omni.LegacyReading ?? ReadBattery(omni);
+        }
+
+        /// <summary>
+        /// The Gladius III Wireless AimPoint's own dongle: one vendor collection
+        /// on usage page 0xFF01 with 64-byte reports, product string
+        /// "ROG GIII WIRELESS AIMPOINT". Not an Omni receiver.
+        /// </summary>
+        private static bool IsStandaloneDongle(HidDeviceInfo h)
+        {
+            return h.VendorId == AsusVid &&
+                   (h.ProductId == GladiusWirelessPid || h.ProductId == GladiusWiredPid) &&
+                   h.UsagePage == 0xFF01 &&
+                   h.InputReportLength >= FrameSize &&
+                   h.OutputReportLength >= FrameSize &&
+                   !string.IsNullOrEmpty(h.Path);
+        }
+
+        private OmniDevice CreateStandaloneDevice(HidDeviceInfo h)
+        {
+            return new OmniDevice
+            {
+                Id = "asus-gladius-ap-" + h.Path,
+                Brand = "ROG",
+                Model = "GLADIUS III AP",
+                ShortModel = "战刃3",
+                Name = h.ProductId == GladiusWiredPid ? "ROG 战刃3 AimPoint（有线）" : "ROG 战刃3 AimPoint",
+                Kind = DeviceKind.Mouse,
+                VendorId = h.VendorId,
+                ProductId = h.ProductId,
+                HidPath = h.Path,
+                ProviderName = Name,
+                Channel = h,
+                ReportId = MouseReport,
+                Standalone = true
+            };
         }
 
         private static byte IdentifyChannel(HidDeviceInfo h, out string receiverId)
@@ -182,7 +253,7 @@ namespace Voltide.Providers
             var reading = new DeviceReading
             {
                 UpdatedAt = DateTime.Now,
-                Detail = "2.4G · Omni",
+                Detail = device.Standalone ? "2.4G" : "2.4G · Omni",
                 Sleeping = true,
                 ChargingKnown = false
             };
@@ -229,7 +300,20 @@ namespace Voltide.Providers
                 reading.Percent = percent;
                 reading.Level = BatteryMath.FromPercent(percent);
                 reading.Charging = charging;
+                // Byte 10 is the charge flag: 0x00 on battery, 0x01 with the USB
+                // cable in (voltage also climbs from ~3800 to ~4150 mV). Same
+                // offset as the Omni mouse channel.
                 reading.ChargingKnown = true;
+                if (device.Standalone)
+                {
+                    int mv = reply[voltageIndex] | (reply[voltageIndex + 1] << 8);
+                    string link;
+                    if (device.ProductId == GladiusWiredPid)
+                        link = "USB 有线";
+                    else
+                        link = "2.4G" + (charging ? " · USB 充电" : "");
+                    reading.Detail = mv > 0 ? link + " " + mv + " mV" : link;
+                }
                 return reading;
             }
             catch (InvalidOperationException ex)
@@ -251,15 +335,19 @@ namespace Voltide.Providers
                 if (!session.Write(request, 500)) return null;
 
                 // A collection can also deliver unsolicited or late reports.
-                // Accept only a reply for the report id and command we sent.
+                // Accept only a reply for the family and command we sent; the
+                // standalone dongle answers with report id 0 rather than
+                // echoing the id we wrote.
                 Stopwatch wait = Stopwatch.StartNew();
                 int left;
                 while ((left = 900 - (int)wait.ElapsedMilliseconds) > 0)
                 {
                     byte[] reply = session.Read(left);
                     if (reply == null) return null;
-                    if (reply.Length >= minLength && reply[0] == report &&
-                        reply[1] == family && reply[2] == command) return reply;
+                    if (reply.Length < minLength || reply[1] != family || reply[2] != command)
+                        continue;
+                    if (reply[0] == report) return reply;
+                    if (report == MouseReport && reply[0] == 0x00) return reply;
                 }
                 return null;
             }

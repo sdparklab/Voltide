@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 using Voltide.Core;
 using Voltide.Interop;
 
@@ -11,21 +12,27 @@ namespace Voltide.Providers
     /// Two things are not fixed in the protocol and have to be discovered:
     ///   1. which device index the mouse is paired to (1..6) — the G Pro X
     ///      Superlight 2 sits on index 2, a G304 sits on index 1;
-    ///   2. how the firmware reports charge. Older mice expose 0x1000
-    ///      BATTERY_LEVEL_STATUS (a percentage), newer ones only expose
-    ///      0x1004 BATTERY_VOLTAGE (millivolts).
+    ///   2. how the firmware reports charge. G304-style devices expose 0x1000
+    ///      BATTERY_LEVEL_STATUS (a percentage), GPW3-style devices expose 0x1004
+    ///      UNIFIED_BATTERY, and the original G Pro Wireless only exposes 0x1001
+    ///      BATTERY_VOLTAGE (millivolts, converted to an estimated percentage).
     /// </summary>
     public class LogitechProvider : IDeviceProvider
     {
         private const ushort LogitechVid = 0x046D;
+        private const ushort FeatureDeviceName = 0x0005;           // name, function 0/1
         private const ushort FeatureBatteryLevelStatus = 0x1000;   // level, function 0
-        private const ushort FeatureBatteryVoltage = 0x1004;       // level, function 1
+        private const ushort FeatureBatteryVoltage = 0x1001;       // voltage (mV) + flags, function 0
+        private const ushort FeatureUnifiedBattery = 0x1004;       // discharge/level/status, function 1
 
         private const byte ReportLong = 0x11;
         private const byte FuncRootGetFeature = 0x00;
         private const byte FuncRootPing = 0x01;          // IRoot.getProtocolVersion
+        private const byte FuncDeviceNameGetCount = 0x00;
+        private const byte FuncDeviceNameGetFragment = 0x01;
         private const byte FuncBatteryGet = 0x00;        // 0x1000 function 0 = level %
-        private const byte FuncBatteryLevel = 0x01;      // 0x1004 function 1 = level %
+        private const byte FuncBatteryVoltageGet = 0x00; // 0x1001 function 0 = voltage + flags
+        private const byte FuncUnifiedBatteryGet = 0x01; // 0x1004 function 1 = percentage
 
         /// <summary>
         /// HID++ 2.0 packs byte 3 as `(function &lt;&lt; 4) | swId`, i.e. the function id
@@ -37,6 +44,20 @@ namespace Voltide.Providers
 
         /// <summary>Device index per receiver path, discovered once by ping.</summary>
         private static readonly Dictionary<string, byte> _indexCache = new Dictionary<string, byte>();
+
+        /// <summary>HID++ device name per receiver path and slot, read once.</summary>
+        private static readonly Dictionary<string, string> _nameCache = new Dictionary<string, string>();
+
+        /// <summary>
+        /// Voltage-to-percentage curve used for 0x1001-only firmware. These mice do
+        /// not expose a firmware fuel gauge, so the result is an estimate.
+        /// </summary>
+        private static readonly int[,] VoltageCurve = new int[,]
+        {
+            { 4186, 100 }, { 4067, 90 }, { 3989, 80 }, { 3922, 70 },
+            { 3859, 60 }, { 3811, 50 }, { 3778, 40 }, { 3751, 30 },
+            { 3717, 20 }, { 3671, 10 }, { 3646, 5 }, { 3579, 2 }, { 3500, 0 }
+        };
 
         public string Name { get { return "Logitech HID++"; } }
 
@@ -101,6 +122,7 @@ namespace Voltide.Providers
                         return r;
                     }
 
+                    ApplyDeviceName(s, dev, d);
 
                     // ---- 0x1000: the firmware reports the level directly ----
                     // Present on the G304 and other older receivers. Preferred when
@@ -121,7 +143,7 @@ namespace Voltide.Providers
 
                     if (feat == 0)
                     {
-                        // ---- 0x1004: function 1 IS the level on this firmware ----
+                        // ---- 0x1004 UNIFIED_BATTERY: function 1 returns the level ----
                         // Verified on the GPW3 at USB level:
                         //   TX 11 01 06 1E 00 00 00
                         //   RX 11 01 06 1E 61 08 00   -> 0x61 = 97 %
@@ -132,8 +154,8 @@ namespace Voltide.Providers
                         // G HUB adopts that constant as its own state, flipping its
                         // gauge to 15% until the mouse is re-enumerated. So function 0
                         // is never requested here, and there is no voltage fallback.
-                        feat = GetFeature(s, dev, FeatureBatteryVoltage, out responded);
-                        batFunc = FuncBatteryLevel;
+                        feat = GetFeature(s, dev, FeatureUnifiedBattery, out responded);
+                        batFunc = FuncUnifiedBatteryGet;
 
                         if (feat == 0 && !responded)
                         {
@@ -144,10 +166,29 @@ namespace Voltide.Providers
 
                         if (feat == 0)
                         {
-                            r.Online = true;
-                            r.Percent = null;
-                            r.Error = "该设备不上报电量";
-                            return r;
+                            // ---- 0x1001 BATTERY_VOLTAGE (original G Pro Wireless) ----
+                            // GPW (046D:C539 receiver) has no 0x1000 or 0x1004.
+                            // It answers 0x1001 function 0 with big-endian millivolts
+                            // and a flags byte. Observed on the GPW:
+                            //   TX 11 01 06 0E 00 ...
+                            //   RX 11 01 06 0E 0E 72 00 -> 3698 mV, flags 0 (discharging)
+                            // This is a real, changing pack voltage, not the constant
+                            // 3855 mV 0x1004 function 0 frame described above.
+                            byte voltageFeat = GetFeature(s, dev, FeatureBatteryVoltage, out responded);
+                            if (voltageFeat == 0 && !responded)
+                            {
+                                r.Sleeping = true;
+                                r.Error = "设备休眠";
+                                return r;
+                            }
+                            if (voltageFeat == 0)
+                            {
+                                r.Online = true;
+                                r.Percent = null;
+                                r.Error = "该设备不上报电量";
+                                return r;
+                            }
+                            return ReadBatteryVoltage(s, dev, voltageFeat, r);
                         }
                     }
 
@@ -196,6 +237,156 @@ namespace Voltide.Providers
             }
 
             return r;
+        }
+
+        private static DeviceReading ReadBatteryVoltage(HidSession s, byte dev, byte featureIndex, DeviceReading r)
+        {
+            byte[] bat = Call(s, dev, featureIndex, FuncBatteryVoltageGet);
+            if (bat == null)
+            {
+                r.Sleeping = true;
+                r.Error = "设备休眠";
+                return r;
+            }
+            if (bat.Length < 7)
+            {
+                r.Error = "读数异常";
+                return r;
+            }
+
+            r.Raw = Hex(bat);
+            int millivolts = (bat[4] << 8) | bat[5];
+            if (millivolts < 2500 || millivolts > 4600)
+            {
+                r.Online = true;
+                r.Error = "读数异常";
+                return r;
+            }
+
+            int level = EstimatePercentFromVoltage(millivolts);
+            r.Percent = level;
+            r.Level = BatteryMath.FromPercent(level);
+            byte flags = bat[6];
+            r.Charging = (flags & 0x80) != 0;
+            r.Full = r.Charging && (flags & 0x03) == 1;
+            r.ChargingKnown = true;
+            r.Detail = "HID++ 电压估算";
+            r.Online = true;
+            return r;
+        }
+
+        /// <summary>Linear interpolation over the published Li-ion pack curve.</summary>
+        private static int EstimatePercentFromVoltage(int millivolts)
+        {
+            int last = VoltageCurve.GetLength(0) - 1;
+            if (millivolts >= VoltageCurve[0, 0]) return VoltageCurve[0, 1];
+            if (millivolts <= VoltageCurve[last, 0]) return VoltageCurve[last, 1];
+
+            for (int i = 0; i < last; i++)
+            {
+                int highMv = VoltageCurve[i, 0];
+                int lowMv = VoltageCurve[i + 1, 0];
+                if (millivolts <= highMv && millivolts >= lowMv)
+                {
+                    int highPct = VoltageCurve[i, 1];
+                    int lowPct = VoltageCurve[i + 1, 1];
+                    double pct = lowPct + (highPct - lowPct) * (double)(millivolts - lowMv) / (highMv - lowMv);
+                    return (int)Math.Round(pct);
+                }
+            }
+            return 0;
+        }
+
+        // ------------------------------------------------------------ device name
+
+        /// <summary>
+        /// Receivers share PIDs between many mice (046D:C539 is a generic Lightspeed
+        /// receiver), so the PID alone cannot name the paired mouse. Ask feature
+        /// 0x0005 for the real name and cache it: refreshing every 15 seconds must
+        /// not add name requests to every poll.
+        /// </summary>
+        private static void ApplyDeviceName(HidSession s, byte dev, DeviceInfo d)
+        {
+            // Only PIDs without a trustworthy mapping need the extra requests.
+            // Known PIDs keep their short display names (GPW3, G304, ...).
+            if (!IsGenericModel(d.Model)) return;
+
+            string key = d.HidPath + "|" + dev;
+            string raw;
+            if (!_nameCache.TryGetValue(key, out raw))
+            {
+                bool settled;
+                raw = ReadDeviceName(s, dev, out settled);
+                if (raw == null && !settled) return;  // asleep: retry next refresh
+                _nameCache[key] = raw;
+            }
+            if (string.IsNullOrEmpty(raw)) return; // device has no name feature
+
+            string model = ShortenModelName(raw);
+            if (string.IsNullOrEmpty(model)) return;
+            d.Model = model;
+            d.Name = "Logitech " + model;
+        }
+
+        private static bool IsGenericModel(string model)
+        {
+            return model == "Lightspeed" || model == "Mouse" || model == "Keyboard";
+        }
+
+        private static string ReadDeviceName(HidSession s, byte dev, out bool settled)
+        {
+            settled = false;
+            bool responded;
+            byte feat = GetFeature(s, dev, FeatureDeviceName, out responded);
+            if (feat == 0)
+            {
+                // The device answered but has no name feature: do not ask again.
+                settled = responded;
+                return null;
+            }
+
+            byte[] count = Call(s, dev, feat, FuncDeviceNameGetCount);
+            if (count == null || count.Length < 5) return null;
+            int length = count[4];
+            if (length <= 0 || length > 128) { settled = true; return null; }
+
+            byte[] buf = new byte[length];
+            int done = 0;
+            while (done < length)
+            {
+                byte[] req = NewRequest(dev, feat, FuncDeviceNameGetFragment);
+                req[4] = (byte)done;
+                if (!s.Write(req, 400)) break;
+                byte[] part = WaitFor(s, dev, feat, req[3], 600);
+                if (part == null || part.Length < 5) break;
+
+                int n = Math.Min(16, Math.Min(length - done, part.Length - 4));
+                if (n <= 0) break;
+                Array.Copy(part, 4, buf, done, n);
+                done += n;
+            }
+            if (done == 0) return null;
+
+            string name = Encoding.UTF8.GetString(buf, 0, done).TrimEnd('\0').Trim();
+            settled = true;
+            return name.Length > 0 ? name : null;
+        }
+
+        private static string ShortenModelName(string raw)
+        {
+            string name = (raw ?? "").Trim();
+            if (name.Equals("G Pro Wireless Gaming Mouse", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("G Pro Wireless", StringComparison.OrdinalIgnoreCase))
+                return "GPW";
+
+            string[] suffixes = new string[] { " Gaming Mouse", " Gaming Keyboard" };
+            for (int i = 0; i < suffixes.Length; i++)
+            {
+                if (name.EndsWith(suffixes[i], StringComparison.OrdinalIgnoreCase)
+                    && name.Length > suffixes[i].Length)
+                    return name.Substring(0, name.Length - suffixes[i].Length);
+            }
+            return name;
         }
 
         // ------------------------------------------------------------ HID++
@@ -354,7 +545,7 @@ namespace Voltide.Providers
                 case 0xC54D: return "GPW3";      // spare Lightspeed receiver for the same mouse
                 case 0xC09B: return "GPW3";      // the same mouse, wired (appears when the cable is in)
                 case 0xC548: return "M750M";     // Logi Bolt receiver
-                case 0xC539: return "G102";
+                case 0xC539: return "Lightspeed"; // generic receiver; real model comes from 0x0005
                 case 0xC52B: return "Unifying";
                 default:
                     // Fallback label: any Logitech PID we have not mapped yet.

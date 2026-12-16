@@ -79,6 +79,13 @@ namespace Voltide.Interop
         public const uint FILE_FLAG_OVERLAPPED = 0x40000000;
         public const int ERROR_IO_PENDING = 997;
 
+        // HID_IN_CTL_CODE(100) / HID_OUT_CTL_CODE(100) from hidclass.h:
+        // CTL_CODE(FILE_DEVICE_KEYBOARD, 100, METHOD_IN_DIRECT/OUT_DIRECT,
+        // FILE_ANY_ACCESS). These are the control requests hid.dll issues for
+        // HidD_SetFeature / HidD_GetFeature.
+        public const uint IOCTL_HID_SET_FEATURE = 0x000B0191;
+        public const uint IOCTL_HID_GET_FEATURE = 0x000B0192;
+
         [DllImport("hid.dll", SetLastError = true)]
         public static extern bool HidD_GetAttributes(IntPtr h, ref HIDD_ATTRIBUTES a);
 
@@ -96,6 +103,16 @@ namespace Voltide.Interop
 
         [DllImport("hid.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         public static extern bool HidD_GetManufacturerString(IntPtr h, StringBuilder sb, int len);
+
+        // The HID class driver handles SET_FEATURE / GET_FEATURE as
+        // DeviceIoControl calls. A synchronous HidD_SetFeature/GetFeature on an
+        // overlapped handle has no deadline: a device disappearing mid-query
+        // can block the whole refresh thread. These exports let HidSession
+        // issue the same control requests with an OVERLAPPED timeout.
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool DeviceIoControl(IntPtr h, uint code,
+            byte[] inBuf, int inLen, byte[] outBuf, int outLen,
+            out int bytesReturned, ref OVERLAPPED ov);
 
         [DllImport("hid.dll", SetLastError = true)]
         public static extern bool HidD_SetOutputReport(IntPtr h, byte[] buf, int len);
@@ -299,6 +316,51 @@ namespace Voltide.Interop
         {
             if (_closed) return false;
             return HidNative.HidD_SetOutputReport(_handle, report, report.Length);
+        }
+
+        /// <summary>SET_FEATURE through DeviceIoControl with a bounded wait.</summary>
+        public bool SetFeature(byte[] report, int timeoutMs)
+        {
+            if (_closed) return false;
+            return FeatureIo(HidNative.IOCTL_HID_SET_FEATURE, report, null, timeoutMs);
+        }
+
+        /// <summary>GET_FEATURE through DeviceIoControl with a bounded wait.</summary>
+        public bool GetFeature(byte[] report, int timeoutMs)
+        {
+            if (_closed) return false;
+            return FeatureIo(HidNative.IOCTL_HID_GET_FEATURE, null, report, timeoutMs);
+        }
+
+        private bool FeatureIo(uint code, byte[] input, byte[] output, int timeoutMs)
+        {
+            HidNative.ResetEvent(_evt);
+            HidNative.OVERLAPPED ov = new HidNative.OVERLAPPED();
+            ov.hEvent = _evt;
+            byte[] inBuf = input;
+            byte[] outBuf = output;
+            int inLen = inBuf == null ? 0 : inBuf.Length;
+            int outLen = outBuf == null ? 0 : outBuf.Length;
+            int transferred = 0;
+            bool ok = HidNative.DeviceIoControl(_handle, code, inBuf, inLen,
+                outBuf, outLen, out transferred, ref ov);
+            if (!ok)
+            {
+                int err = Marshal.GetLastWin32Error();
+                if (err != HidNative.ERROR_IO_PENDING) return false;
+                if (HidNative.WaitForSingleObject(_evt, (uint)timeoutMs) != 0)
+                {
+                    // Cancel only this operation and wait for it to finish
+                    // before the stack OVERLAPPED and buffer go out of scope.
+                    HidNative.CancelIoEx(_handle, ref ov);
+                    int ignored;
+                    HidNative.GetOverlappedResult(_handle, ref ov, out ignored, true);
+                    return false;
+                }
+                if (!HidNative.GetOverlappedResult(_handle, ref ov, out transferred, false))
+                    return false;
+            }
+            return true;
         }
 
         public byte[] Read(int timeoutMs)

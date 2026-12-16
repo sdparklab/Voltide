@@ -530,6 +530,33 @@ namespace Voltide.UI
 
         // -------------------------------------------------------------- text
 
+        /// <summary>
+        /// The evidence-based Delux rule applies only to this model. Other
+        /// devices keep their existing grey-last-value semantics.
+        /// </summary>
+        private static bool IsDeluxM700(DeviceSnapshot snap)
+        {
+            return snap != null && snap.Info != null &&
+                   snap.Info.Brand == "Delux" &&
+                   snap.Info.Model == "M700 Pro+";
+        }
+
+        /// <summary>
+        /// Inphic IN9: while the USB cable is attached the provider reports
+        /// charging with no gauge (Percent = null). The previous 2.4G value
+        /// belongs to a different transport and must not survive as a grey
+        /// number next to the "charging, unreadable" status line.
+        /// </summary>
+        private static bool IsInphicWiredCharging(DeviceSnapshot snap)
+        {
+            return snap != null && snap.Info != null &&
+                   snap.Info.Brand == "INPHIC" &&
+                   snap.Info.Model == "IN9" &&
+                   snap.Reading != null &&
+                   snap.Reading.Online && snap.Reading.Charging &&
+                   !snap.Reading.Sleeping && !snap.Reading.Percent.HasValue;
+        }
+
         private struct CardText
         {
             public string Brand;
@@ -572,9 +599,9 @@ namespace Voltide.UI
                 // sleeps: "--" told the reader nothing, whereas a grey 48% says "still
                 // paired, just idle". The liquid stays off, so it never looks live.
                 bool live = r.Percent.HasValue;
-                int? shown = live
-                    ? r.Percent
-                    : (lastPct > 0.5f ? (int?)Math.Round(lastPct) : null);
+                bool deluxUnreadable = IsDeluxM700(snap) && r.Online && !r.Sleeping && !live;
+                bool suppressLast = deluxUnreadable || IsInphicWiredCharging(snap);
+                int? shown = live ? r.Percent : (lastPct > 0.5f && !suppressLast ? (int?)Math.Round(lastPct) : null);
 
                 t.PctColor = (live && shown.HasValue) ? PrimaryFor(shown.Value) : TextMuted;
 

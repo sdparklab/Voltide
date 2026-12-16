@@ -40,6 +40,15 @@ namespace Voltide.Providers
         {
             List<DeviceInfo> found = new List<DeviceInfo>();
             
+            // AULA F87 Pro shares 3554:FA09 with MCHOSE. Its dongle exposes an extra
+            // FF04 feature collection; leave that receiver to AulaProvider.
+            bool aulaReceiver = false;
+            foreach (HidDeviceInfo h in catalog)
+            {
+                if (h.VendorId == MchoseVid && h.ProductId == 0xFA09 && h.UsagePage == 0xFF04 && h.FeatureReportLength > 0)
+                { aulaReceiver = true; break; }
+            }
+
             Dictionary<string, HidDeviceInfo> candidates = new Dictionary<string, HidDeviceInfo>();
             foreach (HidDeviceInfo h in catalog)
             {
@@ -48,6 +57,7 @@ namespace Voltide.Providers
                 // G98 V2 同样使用 SINOWEALTH 接收器，20 字节协议一致。
                 bool g98 = h.VendorId == SinowealthVid && h.ProductId == G98V2Pid;
                 if (h.VendorId != MchoseVid && !z75s && !g98) continue;
+                if (aulaReceiver && h.VendorId == MchoseVid && h.ProductId == 0xFA09) continue;
                 if (h.UsagePage != 0xFF02) continue;      // vendor collection
                 if (h.InputReportLength != 20) continue;
                 if (h.OutputReportLength != 20) continue;

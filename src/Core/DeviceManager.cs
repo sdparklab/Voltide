@@ -60,6 +60,7 @@ namespace Voltide.Core
             _providers.Add(new EweadnX87Provider());
             _providers.Add(new FlydigiProvider());
             _providers.Add(new VgnProvider());
+            _providers.Add(new VgnY2MouseProvider());
             _providers.Add(new LeadjoyProvider());
             _providers.Add(new VgnProvider());
             _providers.Add(new LeadjoyProvider());

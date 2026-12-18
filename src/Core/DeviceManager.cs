@@ -54,6 +54,7 @@ namespace Voltide.Core
             _providers.Add(new AtkKeyboardProvider());
             _providers.Add(new XinmengProvider());
             _providers.Add(new VkM3Provider());
+            _providers.Add(new ValkyrieProvider());
             _providers.Add(new InzoneH5Provider());
             _providers.Add(new ZowieProvider());
             _providers.Add(new AulaSc580SeProvider());

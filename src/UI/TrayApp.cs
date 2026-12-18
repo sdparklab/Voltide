@@ -11,13 +11,14 @@ namespace Voltide.UI
 {
     public class TrayApp : IDisposable
     {
-        [DllImport("user32.dll")]
-        private static extern bool DestroyIcon(IntPtr hIcon);
-
         private readonly DeviceManager _manager;
         private readonly NotifyIcon _tray;
         private readonly MainForm _form;
         private readonly System.Windows.Forms.Timer _timer;
+
+        private bool _trayIconInit;
+        private bool _trayIconDark;
+        private int _trayIconSize;
 
         private bool _refreshing;
         private bool _refreshQueued;
@@ -46,16 +47,13 @@ namespace Voltide.UI
             // force handle creation so cross-thread marshalling works immediately
             IntPtr handle = _form.Handle;
 
-            _tray = new NotifyIcon();
-            _tray.Icon = IconFactory.ToIcon(32);
-            _tray.Text = "Voltide";   // Windows tooltip on hover
-            _tray.Visible = true;
+            bool dark = WinTheme.IsDark();
+            int iconSize = SmallIconSize();
 
-            _tray.MouseUp += delegate(object s, MouseEventArgs e)
-            {
-                if (e.Button == MouseButtons.Left) { _form.ShowPanel(); return; }
-                ShowMenuAboveRight();
-            };
+            _tray = CreateTrayIcon(LineArtIcon(dark, iconSize), true);
+            _trayIconInit = true;
+            _trayIconDark = dark;
+            _trayIconSize = iconSize;
 
             _form.RefreshSeconds = LoadRefreshSeconds();
             _form.RefreshRateChanged += delegate
@@ -78,6 +76,33 @@ namespace Voltide.UI
             _timer.Start();
 
             RefreshNow();
+        }
+
+        private NotifyIcon CreateTrayIcon(Icon icon, bool visible)
+        {
+            NotifyIcon tray = new NotifyIcon();
+            tray.Icon = icon;
+            tray.Text = "Voltide";
+            tray.Visible = visible;
+            tray.MouseUp += delegate(object s, MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Left) { _form.ShowPanel(); return; }
+                ShowMenuAboveRight();
+            };
+            return tray;
+        }
+
+        private static int SmallIconSize()
+        {
+            try
+            {
+                Size size = SystemInformation.SmallIconSize;
+                if (size.Width >= 12) return size.Width;
+            }
+            catch
+            {
+            }
+            return 16;
         }
 
         /// <summary>
@@ -151,6 +176,7 @@ namespace Voltide.UI
             TrayMenuForm form = new TrayMenuForm();
             form.Panel = panel;
             form.ClientSize = panel.Size;
+            form.BackColor = panel.BackColor;
 
             panel.Dock = DockStyle.Fill;
             panel.QuitRequested += delegate { Application.Exit(); };
@@ -191,13 +217,6 @@ namespace Voltide.UI
             {
                 float scale = g.DpiX / 96f;
 
-                // Sizes straight from the layered artboards: 20 px names and levels,
-                // 17 px Chinese, 9.76 px wordmark.
-                Font nameFont = FontManager.Get(FontKind.MontserratMedium, 20f * scale);
-                Font valueFont = FontManager.Get(FontKind.MontserratMedium, 20f * scale);
-                Font cnFont = FontManager.Get(FontKind.Chinese, 17f * scale);
-                Font markFont = FontManager.Get(FontKind.MontserratSemiBold, 9f * scale);
-
                 List<MenuRow> rows = new List<MenuRow>();
 
                 foreach (DeviceSnapshot s in OrderedForMenu())
@@ -214,7 +233,6 @@ namespace Voltide.UI
                     {
                         row.Kind = MenuRowKind.Level;
                         row.Percent = s.Reading.Percent.Value;
-                        row.Value = s.Reading.Percent.Value + "%";
                     }
                     else
                     {
@@ -223,22 +241,16 @@ namespace Voltide.UI
                         int? last = _form.LastPercent(s.Info.Id);
                         if (last.HasValue)
                         {
-                            // Still paired, just idle: show the last known level in grey
-                            // instead of a blank, same rule as the card.
+                            // Still paired, just idle: keep the last known level, dimmed.
                             row.Percent = last.Value;
-                            row.Value = last.Value >= 100 ? "Full" : last.Value + "%";
                             row.GreyValue = true;
-                        }
-                        else
-                        {
-                            row.Value = "休眠中";
                         }
                     }
 
                     rows.Add(row);
                 }
 
-                return new MenuPanel(rows, scale, nameFont, valueFont, cnFont, markFont);
+                return new MenuPanel(rows, scale, WinTheme.IsDark());
             }
         }
         private List<DeviceSnapshot> OrderedForMenu()
@@ -261,6 +273,69 @@ namespace Voltide.UI
         private static bool HasLevel(DeviceSnapshot s)
         {
             return s != null && s.Reading != null && s.Reading.Online && s.Reading.Percent.HasValue;
+        }
+
+        /// <summary>
+        /// Single tray icon: the line-art Voltide logo in the system foreground colour
+        /// so it sits naturally next to Windows' own tray glyphs. The hover tooltip
+        /// carries the exact device levels (NotifyIcon.Text is capped at 63 characters
+        /// on .NET Framework, so summaries are clipped rather than allowed to throw).
+        /// </summary>
+        private void UpdateTray(List<DeviceSnapshot> snapshots)
+        {
+            bool dark = WinTheme.IsDark();
+            int size = SmallIconSize();
+
+            if (!_trayIconInit || dark != _trayIconDark || size != _trayIconSize)
+            {
+                Icon next = LineArtIcon(dark, size);
+                Icon old = _tray.Icon;
+                _tray.Icon = next;
+                if (old != null) old.Dispose();
+                _trayIconInit = true;
+                _trayIconDark = dark;
+                _trayIconSize = size;
+            }
+
+            List<DeviceSnapshot> ordered = OrderedForMenu();
+            string text = ordered.Count == 0
+                ? "Voltide"
+                : "Voltide · " + string.Join(" · ", DescribeList(ordered).ToArray());
+            _tray.Text = FitTooltip(text);
+        }
+
+        private static Icon LineArtIcon(bool dark, int size)
+        {
+            using (Bitmap bmp = IconFactory.RenderLineArt(dark, size))
+                return IconFactory.ToIcon(bmp);
+        }
+
+        private List<string> DescribeList(List<DeviceSnapshot> devices)
+        {
+            List<string> parts = new List<string>();
+            foreach (DeviceSnapshot s in devices) parts.Add(Describe(s));
+            return parts;
+        }
+
+        private string Describe(DeviceSnapshot s)
+        {
+            string name;
+            if (!string.IsNullOrEmpty(s.Info.ShortModel)) name = s.Info.ShortModel;
+            else if (!string.IsNullOrEmpty(s.Info.Model)) name = s.Info.Model;
+            else name = s.Info.Brand;
+
+            if (HasLevel(s)) return name + " " + s.Reading.Percent.Value + "%";
+
+            int? last = _form.LastPercent(s.Info.Id);
+            if (last.HasValue) return name + " " + last.Value + "% 休眠";
+            return name + " 休眠";
+        }
+
+        private static string FitTooltip(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "Voltide";
+            if (text.Length > 63) text = text.Substring(0, 60) + "...";
+            return text;
         }
 
         // ------------------------------------------------------------- refresh
@@ -295,7 +370,9 @@ namespace Voltide.UI
                 {
                     _form.BeginInvoke(new MethodInvoker(delegate
                     {
-                        _form.UpdateSnapshot(_manager.Snapshot());
+                        List<DeviceSnapshot> snap = _manager.Snapshot();
+                        _form.UpdateSnapshot(snap);
+                        UpdateTray(snap);
                     }));
                 }
                 catch
@@ -331,12 +408,17 @@ namespace Voltide.UI
                 _timer.Dispose();
             }
 
-            if (_tray != null)
-            {
-                _tray.Visible = false;
-                _tray.Dispose();
-            }
+            ReleaseTray(_tray);
+        }
 
+        private static void ReleaseTray(NotifyIcon tray)
+        {
+            if (tray == null) return;
+            tray.Visible = false;
+            Icon icon = tray.Icon;
+            tray.Icon = null;
+            tray.Dispose();
+            if (icon != null) icon.Dispose();
         }
     }
 }

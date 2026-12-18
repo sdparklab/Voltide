@@ -39,13 +39,9 @@ namespace Voltide.UI
         private const float RefillSeconds = 1.05f;   // empty -> real level
         private const float FadeSeconds = 0.26f;     // card appearing
         private const float LeaveSeconds = 0.20f;    // card disappearing
-        private const float CalmSeconds = 1.30f;     // excited ripple calms back down
-        private const float WaveSpeed = 1.9f;        // rad/s while responding, ~3.3 s
-        private const float IdleWaveSpeed = 0.85f;   // rad/s at rest, ~7.4 s per wave
-        private const float IdleAmp = 0.42f;         // resting amplitude vs. full
         private const float SlideStiffness = 13f;    // how fast cards glide to a new slot
 
-        // Frame pacing. 8 ms tracks the 120 Hz panel; the idle wave stays at 10 fps.
+        // Frame pacing. 8 ms tracks the 120 Hz panel; the empty-state dots run at 30.
         // The fast path only runs for a second or two at a time (a page slide, a
         // refresh, a level change), so the higher rate costs nothing while the panel
         // sits still or hides in the tray.
@@ -56,14 +52,6 @@ namespace Voltide.UI
         // Empty state: six dots chasing left to right under the hint text.
         private const int DotsCount = 6;
         private const float DotsSeconds = 1.35f;     // one full round of the chase
-        private static readonly Color EmptyTextColor = Color.FromArgb(172, 172, 184);
-        private static readonly Color DotsColor = Color.FromArgb(210, 210, 222);
-
-        // Set to false to stop the liquid at rest (idle CPU would then be a flat 0%).
-        // Not a const: that would make the "stop the timer" branch unreachable code.
-        private static readonly bool IdleWave = true;
-
-        private static readonly Color BgColor = Color.FromArgb(20, 20, 20);
 
         // icon motion
         private const float SpinSeconds = 0.62f;     // one full turn per refresh
@@ -86,10 +74,9 @@ namespace Voltide.UI
         private readonly List<string> _order = new List<string>();   // visible cards, left to right
 
         private long _lastTickMs;
-        private float _phase;
-        private float _energy;          // 1 = liquid is disturbed, 0 = dead calm
         private float _dotsPhase;       // 0..1, drives the empty-state chase
         private bool _timerResRaised;
+        private bool _dark;             // system app theme at the last show/refresh
 
         private bool _dragging;
         private Point _dragStart;
@@ -173,7 +160,8 @@ namespace Voltide.UI
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
             Size = new Size(PanelW, PanelH);
-            BackColor = BgColor;
+            _dark = WinTheme.IsDark();
+            BackColor = UiPalette.For(_dark).PanelBg;
             ShowInTaskbar = false;
             DoubleBuffered = true;
             Text = "Voltide";
@@ -194,11 +182,25 @@ namespace Voltide.UI
 
         public void ShowPanel()
         {
+            RefreshTheme();
             Show();
             Activate();
             BringToFront();
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             RequestRefresh();
+        }
+
+        /// <summary>Re-reads the system light/dark setting when the panel is shown.</summary>
+        private void RefreshTheme()
+        {
+            bool dark = WinTheme.IsDark();
+            UiPalette pal = UiPalette.For(dark);
+            if (dark != _dark || BackColor != pal.PanelBg)
+            {
+                _dark = dark;
+                BackColor = pal.PanelBg;
+                Invalidate();
+            }
         }
 
         /// <summary>Last level this card showed, for the tray menu's sleeping rows.</summary>
@@ -272,15 +274,15 @@ namespace Voltide.UI
                 a.Refilling = true;
             }
 
-            _energy = 1f;
             StartAnimating();
         }
 
-        /// <summary>Disturbs the liquid so it ripples for a moment, then settles.</summary>
+        /// <summary>Repaints the panel with the current theme.</summary>
         public void Wake()
         {
-            _energy = 1f;
+            RefreshTheme();
             StartAnimating();
+            Invalidate();
         }
 
         private void StartAnimating()
@@ -435,13 +437,11 @@ namespace Voltide.UI
                     a.Refilling = true;
                     _anim[id] = a;
                     _order.Add(id);
-                    _energy = 1f;
                 }
                 else if (Math.Abs(a.Target - target) > 0.01f)
                 {
                     // real change: glide to it, do not replay the fill
                     a.Target = target;
-                    _energy = 1f;
                 }
 
                 a.Snap = s;
@@ -453,7 +453,6 @@ namespace Voltide.UI
                     a.Refilling = true;
                     a.Refill = 0f;
                     a.Shown = 0f;
-                    _energy = 1f;
                 }
 
                 if (a.Leaving)
@@ -462,7 +461,6 @@ namespace Voltide.UI
                     a.Leaving = false;
                     a.Opacity = Math.Max(a.Opacity, 0.08f);
                     if (!_order.Contains(id)) _order.Add(id);
-                    _energy = 1f;
                 }
             }
 
@@ -473,7 +471,6 @@ namespace Voltide.UI
                 a.Leaving = true;
                 a.TargetX = a.X;
                 _order.Remove(a.Id);
-                _energy = 1f;
             }
 
             SortOrder();
@@ -678,45 +675,13 @@ namespace Voltide.UI
                 if (_dotsPhase >= 1f) _dotsPhase -= 1f;
                 Invalidate(DotsBounds);
             }
-            else if (IdleWave)
-            {
-                // Only the strip around each water line changes at rest, so the panel
-                // repaints those few rows instead of the whole 700x470 window.
-                // An empty result means every visible card is full (or there are none),
-                // in which case a resting surface moves nothing at all.
-                Rectangle band = SurfaceBands();
-                if (!band.IsEmpty) Invalidate(band);
-            }
             else
             {
+                // Everything has settled: stop the frame clock so an idle panel
+                // costs 0% CPU.
                 StopAnimating();
                 Invalidate();
             }
-        }
-
-        /// <summary>Union of the thin strips where a resting water line can move.</summary>
-        private Rectangle SurfaceBands()
-        {
-            int startY = CardTop;
-            int amp = (int)(CardH * 0.024f) + 3;
-
-            Rectangle band = Rectangle.Empty;
-            foreach (CardAnim a in _anim.Values)
-            {
-                if (a.Leaving || a.Opacity < 1f) continue;
-
-                // No liquid is drawn without a level, so the surface never moves.
-                if (!HasLevel(a.Snap)) continue;
-
-                float level = a.Shown / 100f;
-                if (level >= 0.995f) continue;   // surface sits above the card top
-
-                int surface = startY + (int)(CardH * (1f - level));
-                Rectangle r = new Rectangle((int)Math.Round(a.X), surface - amp, CardW, amp * 2);
-                band = band.IsEmpty ? r : Rectangle.Union(band, r);
-            }
-
-            return band;
         }
 
         /// <summary>Returns true while something needs the 60 fps path.</summary>
@@ -855,23 +820,6 @@ namespace Voltide.UI
                 uiFast = true;
             }
 
-            // Only card motion excites the liquid; repainting may also be driven by icons.
-            if (fast)
-            {
-                _energy = 1f;
-            }
-            else if (_energy > 0f)
-            {
-                _energy -= dt / CalmSeconds;
-                if (_energy < 0f) _energy = 0f;
-                fast = true;
-            }
-
-            // Always advance the phase: at rest the surface keeps a slow, shallow wave.
-            float speed = IdleWaveSpeed + (WaveSpeed - IdleWaveSpeed) * _energy;
-            _phase += dt * speed;
-            if (_phase > 6.283185f) _phase -= 6.283185f;
-
             cardMotion = fast;
             return fast || uiFast;
         }
@@ -910,31 +858,22 @@ namespace Voltide.UI
             if (dead != null)
                 foreach (string id in dead) { _anim.Remove(id); _order.Remove(id); }
 
-            _energy = 0f;
         }
 
         // ----------------------------------------------------------- painting
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            e.Graphics.SmoothingMode = SmoothingMode.HighQuality;
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             e.Graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
-            e.Graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            e.Graphics.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
-            // Layer order as designed: gradient, cards, vignette, then the wordmark
-            // and header icons. The vignette sits ON TOP of the cards so a card
-            // sliding out of the three visible slots dissolves into the panel edge
-            // instead of being clipped by the window frame.
-            Bitmap backdrop = BackgroundRenderer.GetBackdrop(Width, Height);
-            Blit(e.Graphics, backdrop, new Rectangle(0, 0, Width, Height), 255);
-
+            // Windows 11 style layer order: themed backdrop, cards, header title,
+            // header icon buttons, transient hint, bottom refresh picker.
+            BackgroundRenderer.DrawBackdrop(e.Graphics, Width, Height, _dark);
             DrawCards(e.Graphics);
-
-            BackgroundRenderer.DrawVignette(e.Graphics, Width, Height);
-
-            Bitmap wordmark = BackgroundRenderer.GetWordmark(Width, Height);
-            Blit(e.Graphics, wordmark, new Rectangle(0, 0, wordmark.Width, wordmark.Height), 255);
-
+            if (!ShowDots) BackgroundRenderer.DrawEdgeFade(e.Graphics, Width, Height, _scale, _dark);
+            BackgroundRenderer.DrawHeader(e.Graphics, _scale, _dark);
             DrawIcons(e.Graphics);
             DrawHint(e.Graphics);
 
@@ -988,7 +927,8 @@ namespace Voltide.UI
                 _refreshHot,
                 1f - (1f - PressScale) * _refreshPress,
                 _closeHot,
-                1f - (1f - PressScale) * _closePress);
+                1f - (1f - PressScale) * _closePress,
+                _dark);
         }
 
         /// <summary>
@@ -1008,18 +948,16 @@ namespace Voltide.UI
 
             // Same face, size and colour as the empty-state hint lines, so the two
             // pieces of copy read as one system.
-            Font font = FontManager.Get(FontKind.Chinese, 15f * _scale);
-            float lineH = font.GetHeight(g);
+            Font font = FluentFont.Get(14f * _scale, false);
+            float lineH = font.GetHeight();
 
-            float bandTop = 66f * _scale;         // below the wordmark
+            float bandTop = 66f * _scale;         // below the title
             float bandBottom = CardTop;           // above the first card
             float top = (bandTop + bandBottom) / 2f - lineH / 2f;
 
+            Color muted = UiPalette.For(_dark).Secondary;
             using (SolidBrush brush = new SolidBrush(
-                       Color.FromArgb((int)(EmptyTextColor.A * a),
-                                      EmptyTextColor.R,
-                                      EmptyTextColor.G,
-                                      EmptyTextColor.B)))
+                       Color.FromArgb((int)(255f * a), muted.R, muted.G, muted.B)))
             using (StringFormat sf = new StringFormat())
             {
                 sf.Alignment = StringAlignment.Center;
@@ -1074,16 +1012,17 @@ namespace Voltide.UI
         /// </summary>
         private void DrawEmptyState(Graphics g)
         {
-            Font font = FontManager.Get(FontKind.Chinese, 15f * _scale);
-            float lineH = font.GetHeight(g);
-            float leading = 2f * _scale;          // gap between the two lines
+            Font font = FluentFont.Get(14f * _scale, false);
+            float lineH = font.GetHeight();
+            float leading = 4f * _scale;          // gap between the two lines
             float dotsArea = 46f * _scale;        // room between the last line and the dots
 
             // The whole group (two lines + dots) is centred in the panel, both axes.
             float totalH = lineH * 2f + leading + dotsArea;
             float top = (Height - totalH) / 2f;
 
-            using (SolidBrush brush = new SolidBrush(EmptyTextColor))
+            UiPalette pal = UiPalette.For(_dark);
+            using (SolidBrush brush = new SolidBrush(pal.Secondary))
             using (StringFormat sf = new StringFormat())
             {
                 sf.Alignment = StringAlignment.Center;
@@ -1093,8 +1032,11 @@ namespace Voltide.UI
                 g.DrawString("没有检测到受支持的设备", font, brush,
                     new RectangleF(0f, top, Width, lineH), sf);
 
-                g.DrawString("请确认接收器已插入，设备已开机", font, brush,
-                    new RectangleF(0f, top + lineH + leading, Width, lineH), sf);
+                using (SolidBrush muted = new SolidBrush(pal.Muted))
+                {
+                    g.DrawString("请确认接收器已插入，设备已开机", font, muted,
+                        new RectangleF(0f, top + lineH + leading, Width, lineH), sf);
+                }
             }
 
             DrawDots(g, top + lineH * 2f + leading, dotsArea);
@@ -1107,11 +1049,12 @@ namespace Voltide.UI
         /// </summary>
         private void DrawCredit(Graphics g)
         {
-            Font font = FontManager.Get(FontKind.MontserratMedium, 14f * 4f / 3f * _scale);
-            float lineH = font.GetHeight(g);
+            Font font = FluentFont.Get(12f * _scale, false);
+            float lineH = font.GetHeight();
             float y = Height - 46f * _scale - lineH;
 
-            using (SolidBrush brush = new SolidBrush(Color.FromArgb(200, 200, 200)))
+            Color muted = UiPalette.For(_dark).Muted;
+            using (SolidBrush brush = new SolidBrush(muted))
             using (StringFormat sf = new StringFormat())
             {
                 sf.Alignment = StringAlignment.Center;
@@ -1174,7 +1117,8 @@ namespace Voltide.UI
         private void DrawRefreshPicker(Graphics g)
         {
             float s = _scale;
-            Font font = FontManager.Get(FontKind.MontserratMedium, 15f * s);
+            UiPalette pal = UiPalette.For(_dark);
+            Font font = FluentFont.Get(13.5f * s, false);
             float baseline = 528.29f * s;
             float cy = 522.98f * s;
             float ringR = 5.31f * s;
@@ -1189,8 +1133,7 @@ namespace Voltide.UI
                     float t = _rateT[i];
                     float eased = t * t * (3f - 2f * t);   // smoothstep
 
-                    Color idle = Color.FromArgb(135, 135, 135);
-                    Color color = Mix(idle, CardRenderer.Accent, eased);
+                    Color color = Mix(pal.Muted, pal.Accent, eased);
 
                     float cx = RadioCx[i] * s;
                     using (Pen ring = new Pen(color, Math.Max(1f, 1f * s)))
@@ -1210,7 +1153,7 @@ namespace Voltide.UI
                     using (SolidBrush text = new SolidBrush(color))
                     {
                         g.DrawString(RefreshOptions[i] + "s", font, text,
-                                     RadioTx[i] * s, baseline - FontManager.Ascent(font), sf);
+                                     RadioTx[i] * s, baseline - FluentFont.Ascent(font), sf);
                     }
                 }
             }
@@ -1275,7 +1218,7 @@ namespace Voltide.UI
             float liftPx = 8f * _scale;
             _dotsRestY = restY;
 
-            using (SolidBrush brush = new SolidBrush(DotsColor))
+            using (SolidBrush brush = new SolidBrush(UiPalette.For(_dark).Accent))
             {
                 for (int i = 0; i < DotsCount; i++)
                 {
@@ -1286,8 +1229,9 @@ namespace Voltide.UI
                     float cy = restY - lift * liftPx;
 
                     // dim while resting, bright at the top of the hop
-                    int alpha = 78 + (int)(125f * lift);
-                    brush.Color = Color.FromArgb(alpha, DotsColor);
+                    int alpha = 70 + (int)(150f * lift);
+                    Color dot = UiPalette.For(_dark).Accent;
+                    brush.Color = Color.FromArgb(alpha, dot);
 
                     g.FillEllipse(brush, x0 + i * step - radius, cy - radius,
                                   radius * 2f, radius * 2f);
@@ -1308,66 +1252,17 @@ namespace Voltide.UI
             }
         }
 
-        /// <summary>
-        /// Three pre-baked layers per card, composited in order:
-        /// card body+grid+empty bolt, the liquid, then the type.
-        /// </summary>
+        /// <summary>One device card; everything is drawn from the current palette.</summary>
         private void DrawOneCard(Graphics g, Rectangle card, CardAnim a)
         {
-            int alpha = (int)(255f * a.Opacity * a.Dim);
-            if (alpha <= 2) return;
-
-            Blit(g, CardRenderer.GetUnder(card), card, alpha);
-
-            // A leaving card has already been marked offline, but its ghost must keep
-            // showing the level it had when it vanished. A card that is awake but has
-            // no level yet ("waiting for a reading") shows no liquid at all: there is
-            // nothing to fill it to, and a leftover level would read as real.
-            bool hadLiquid = a.Leaving
-                ? (a.Snap != null && a.Snap.Reading != null && a.Snap.Reading.Online)
-                : HasLevel(a.Snap);
-
-            if (hadLiquid)
-            {
-                float amp = IdleAmp + (1f - IdleAmp) * _energy;
-                CardRenderer.DrawLiquid(g, card, a.Shown, _phase, amp, a.Target);
-            }
-
-            // Type sits on top of the liquid, so it is a separate layer.
-            Blit(g, CardRenderer.GetTextLayer(card, a.Snap, a.Target), card, alpha);
+            CardRenderer.Draw(g, new RectangleF(card.X, card.Y, card.Width, card.Height),
+                a.Snap, a.Target, a.Shown, a.Opacity, a.Dim, _dark);
         }
 
-        /// <summary>True when the card has an actual percentage to draw liquid for.</summary>
+        /// <summary>True when the card has an actual percentage to draw a level for.</summary>
         private static bool HasLevel(DeviceSnapshot s)
         {
             return s != null && s.Reading != null && s.Reading.Online && s.Reading.Percent.HasValue;
-        }
-
-        private static void Blit(Graphics g, Bitmap bmp, Rectangle dest, int alpha)
-        {
-            InterpolationMode oldInterp = g.InterpolationMode;
-            PixelOffsetMode oldOffset = g.PixelOffsetMode;
-
-            g.InterpolationMode = InterpolationMode.NearestNeighbor;
-            g.PixelOffsetMode = PixelOffsetMode.Half;
-
-            if (alpha >= 255)
-            {
-                g.DrawImage(bmp, dest, 0, 0, bmp.Width, bmp.Height, GraphicsUnit.Pixel);
-            }
-            else
-            {
-                using (ImageAttributes ia = new ImageAttributes())
-                {
-                    ColorMatrix cm = new ColorMatrix();
-                    cm.Matrix33 = alpha / 255f;
-                    ia.SetColorMatrix(cm, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
-                    g.DrawImage(bmp, dest, 0, 0, bmp.Width, bmp.Height, GraphicsUnit.Pixel, ia);
-                }
-            }
-
-            g.InterpolationMode = oldInterp;
-            g.PixelOffsetMode = oldOffset;
         }
 
         // ------------------------------------------------------------ window
@@ -1411,6 +1306,7 @@ namespace Voltide.UI
         {
             base.OnVisibleChanged(e);
 
+            if (Visible) RefreshTheme();
             if (_frameThread == null) return;
 
             if (Visible)

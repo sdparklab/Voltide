@@ -103,11 +103,70 @@ namespace Voltide.UI
         {
             using (Bitmap bmp = Render(size))
             {
-                IntPtr handle = bmp.GetHicon();
-                Icon icon = (Icon)Icon.FromHandle(handle).Clone();
-                DestroyIcon(handle);
-                return icon;
+                return ToIcon(bmp);
             }
+        }
+
+        /// <summary>Owns a cloned icon from the bitmap; the temporary HICON is freed.</summary>
+        public static Icon ToIcon(Bitmap bmp)
+        {
+            IntPtr handle = bmp.GetHicon();
+            Icon icon = (Icon)Icon.FromHandle(handle).Clone();
+            DestroyIcon(handle);
+            return icon;
+        }
+
+        // ------------------------------------------------- tray line-art logo
+
+        /// <summary>
+        /// Single-colour line-art version of Logo.svg for the notification area:
+        /// rounded plate outline with the bolt drawn inside, in the system
+        /// foreground colour so it sits naturally next to the Windows tray icons.
+        /// Drawn on a 16-unit grid and scaled to the system small-icon size.
+        /// </summary>
+        public static Bitmap RenderLineArt(bool dark, int size)
+        {
+            if (size < 12) size = 16;
+
+            Color fg = dark ? Color.FromArgb(246, 246, 246) : Color.FromArgb(28, 28, 28);
+
+            Bitmap bmp = new Bitmap(size, size, PixelFormat.Format32bppPArgb);
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.Clear(Color.Transparent);
+
+                float k = size / 16f;
+                g.ScaleTransform(k, k);
+
+                using (GraphicsPath plate = RoundRect(1.3f, 1.3f, 13.4f, 13.4f, 3.3f))
+                using (Pen pen = new Pen(fg, 1.3f))
+                {
+                    pen.LineJoin = LineJoin.Round;
+                    g.DrawPath(pen, plate);
+                }
+
+                PointF[] bolt =
+                {
+                    new PointF(9.7f, 2.7f),
+                    new PointF(5.5f, 8.8f),
+                    new PointF(7.8f, 8.8f),
+                    new PointF(6.3f, 13.3f),
+                    new PointF(10.5f, 7.2f),
+                    new PointF(8.2f, 7.2f)
+                };
+
+                using (GraphicsPath bp = new GraphicsPath())
+                using (Pen pen = new Pen(fg, 1.15f))
+                {
+                    pen.LineJoin = LineJoin.Round;
+                    bp.AddPolygon(bolt);
+                    g.DrawPath(pen, bp);
+                }
+            }
+
+            return bmp;
         }
 
         /// <summary>

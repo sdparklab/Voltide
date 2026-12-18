@@ -10,118 +10,81 @@ namespace Voltide.UI
 {
     internal enum MenuRowKind
     {
-        Level,      // name + bar + percentage
-        Asleep,     // name + grey bar + 休眠中
-        Autostart,  // 开机启动 with a toggle
-        Quit        // 退出应用
+        Level,      // name + battery glyph + percentage
+        Asleep      // dimmed row: last level + 休眠, or 休眠中
     }
 
     internal class MenuRow
     {
         public string Name;
-        public string Value;
         public int? Percent;
         public bool GreyValue;   // sleeping row: last level shown dimmed
         public MenuRowKind Kind;
     }
 
     /// <summary>
-    /// The tray menu, built strictly to the layered artboards:
+    /// The tray menu, in the Windows 11 context-menu style:
     ///
-    ///   header   270 x 19   (top corners only)
-    ///   gap        9
-    ///   row      270 x 30   (top and bottom hairline)
-    ///   gap        9
-    ///   ...
-    ///   bottom gap 9
+    ///   [  VK 87 Max V2   ▮▮▮▯  91%  ]   device rows: name, battery glyph, level
+    ///   [  VK M5 EVO      ▮▮▮▮ 100%  ]
+    ///   --------------------------------
+    ///   [  开机启动                 (o) ]   Win11 toggle switch
+    ///   [  退出 Voltide               ]   hover-highlighted action
     ///
-    /// so a one-device menu is 19 + 9 + 30 + 9 + 30 + 9 = 106 tall, and every extra
-    /// device adds 39.
+    /// Light/dark colors follow the system app theme, the typeface is the system
+    /// UI face (Microsoft YaHei UI / Segoe UI), and rounding comes from DWM.
     /// </summary>
     internal class MenuPanel : Control
     {
-        private const float W = 270f;
-        private const float HeaderH = 19f;
-        private const float RowH = 30f;
-        private const float Gap = 9f;
-        private const float Corner = 8f;
-
-        private const float TextX = 26.22f;
-        private const float ValueX = 199.87f;
-        private const float RuleLeft = 26.81f;
-        private const float RuleRight = 200.06f;
-        private const float RuleW = 0.75f;
-
-        private const float BarX = 131.11f;
-        private const float BarY = 12.03f;
-        private const float BarW = 57.51f;
-        private const float BarH = 5.95f;
-
-        private const float LevelBaseline = 21.95f;   // rows with a percentage
-        private const float CjkBaseline = 20.42f;     // 休眠中 / 退出应用
-
-        private static readonly Color Bg = Color.FromArgb(15, 15, 15);
-        private static readonly Color Rule = Color.FromArgb(30, 30, 30);
-        private static readonly Color NameCol = Color.FromArgb(229, 203, 179);
-        private static readonly Color Muted = Color.FromArgb(135, 135, 135);
-        private static readonly Color Soft = Color.FromArgb(204, 204, 204);
-        private static readonly Color Accent = Color.FromArgb(116, 221, 124);
-        private static readonly Color BarBack = Color.FromArgb(79, 79, 79);
-
-        private static readonly float[] GradPos = { 0f, 0.21f, 0.42f, 0.64f, 0.86f, 1f };
-        private static readonly Color[] GradCol = new Color[]
-        {
-            Color.FromArgb(64, 58, 132),
-            Color.FromArgb(61, 56, 127),
-            Color.FromArgb(55, 50, 115),
-            Color.FromArgb(45, 41, 94),
-            Color.FromArgb(32, 29, 65),
-            Color.FromArgb(21, 19, 43)
-        };
+        private const float W = 292f;
+        private const float SidePad = 4f;
+        private const float TopPad = 6f;
+        private const float BottomPad = 6f;
+        private const float DeviceRowH = 40f;
+        private const float ActionRowH = 36f;
+        private const float SeparatorH = 9f;
+        private const float ItemRadius = 4f;
+        private const float MenuRadius = 8f;
+        private const float ContentPadX = 14f;
+        private const float ToggleW = 40f;
+        private const float ToggleH = 20f;
+        private const float BatteryW = 24f;
+        private const float BatteryH = 13f;
+        private const float BatteryGap = 7f;
 
         private readonly List<MenuRow> _rows;
         private readonly float _scale;
-
-        private readonly Font _nameFont;
-        private readonly Font _valueFont;
-        private readonly Font _cnFont;
-        private readonly Font _markFont;
-
-        private readonly float[] _hover;
-        private System.Windows.Forms.Timer _anim;
+        private readonly UiPalette _pal;
+        private readonly Font _font;
         private int _hot = -1;
 
         public event EventHandler QuitRequested;
         public event EventHandler AutostartToggled;
 
         private bool _autostartOn;
-        private float _switchT;                                  // 0 = off, 1 = on (animated)
-        private System.Windows.Forms.Timer _switchAnim;
         private bool _autostartEnabled = true;
 
         /// <summary>Current switch position, read back by the host when it saves.</summary>
         public bool AutostartOn
         {
             get { return _autostartOn; }
-            set { _autostartOn = value; _switchT = value ? 1f : 0f; }
+            set { _autostartOn = value; Invalidate(); }
         }
 
         /// <summary>False when the process is not a real Voltide.exe (in-memory dev build),
         /// where writing a Run entry would point at powershell.exe instead.</summary>
-        public bool AutostartEnabled { get { return _autostartEnabled; } set { _autostartEnabled = value; } }
-
-        public int LineCount { get { return _rows.Count + 2; } }   // + autostart + quit
-
-        public MenuPanel(List<MenuRow> rows, float scale,
-                         Font nameFont, Font valueFont, Font cnFont, Font markFont)
+        public bool AutostartEnabled
         {
-            _rows = rows;
+            get { return _autostartEnabled; }
+            set { _autostartEnabled = value; Invalidate(); }
+        }
+
+        public MenuPanel(List<MenuRow> rows, float scale, bool dark)
+        {
+            _rows = rows ?? new List<MenuRow>();
             _scale = scale;
-            _nameFont = nameFont;
-            _valueFont = valueFont;
-            _cnFont = cnFont;
-            _markFont = markFont;
-            _hover = new float[rows.Count + 2];
+            _pal = UiPalette.For(dark);
+            _font = CreateFont(14f * scale);
 
             SetStyle(ControlStyles.OptimizedDoubleBuffer
                      | ControlStyles.AllPaintingInWmPaint
@@ -130,52 +93,72 @@ namespace Voltide.UI
 
             Margin = Padding.Empty;
             Size = new Size((int)Math.Round(W * scale), (int)Math.Round(TotalHeight() * scale));
-            BackColor = Bg;
+            BackColor = _pal.Bg;
         }
 
-        /// <summary>19 + 9 + n*39.</summary>
-        public float TotalHeight()
+        private static Font CreateFont(float pixelSize)
         {
-            return HeaderH + Gap + LineCount * (RowH + Gap);
+            return FluentFont.Get(pixelSize, false);
         }
 
-        public int ScaledCorner { get { return (int)Math.Round(Corner * _scale); } }
+        private int ItemCount { get { return _rows.Count + 2; } }   // devices + autostart + quit
+
+        private float TotalHeight()
+        {
+            return TopPad + _rows.Count * DeviceRowH + SeparatorH + 2f * ActionRowH + BottomPad;
+        }
 
         private float RowTop(int index)
         {
-            return HeaderH + Gap + index * (RowH + Gap);
+            if (index < _rows.Count) return TopPad + index * DeviceRowH;
+            float actionsTop = TopPad + _rows.Count * DeviceRowH + SeparatorH;
+            return actionsTop + (index - _rows.Count) * ActionRowH;
+        }
+
+        private float SeparatorY
+        {
+            get { return TopPad + _rows.Count * DeviceRowH + SeparatorH / 2f; }
         }
 
         // --------------------------------------------------------------- input
 
         private int RowAt(int y)
         {
-            for (int i = 0; i < LineCount; i++)
+            for (int i = 0; i < ItemCount; i++)
             {
                 float top = RowTop(i) * _scale;
-                float bottom = top + RowH * _scale;
-                if (y >= top && y < bottom) return i;
+                float h = (i < _rows.Count ? DeviceRowH : ActionRowH) * _scale;
+                if (y >= top && y < top + h) return i;
             }
             return -1;
+        }
+
+        private bool IsInteractive(int index)
+        {
+            return index >= _rows.Count && index < ItemCount;
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
             int hit = RowAt(e.Y);
+            if (!IsInteractive(hit)) hit = -1;
             if (hit != _hot)
             {
                 _hot = hit;
-                Cursor = (hit >= _rows.Count && hit <= _rows.Count + 1) ? Cursors.Hand : Cursors.Default;
-                StartAnim();
+                Cursor = hit >= 0 ? Cursors.Hand : Cursors.Default;
+                Invalidate();
             }
             base.OnMouseMove(e);
         }
 
         protected override void OnMouseLeave(EventArgs e)
         {
-            _hot = -1;
-            Cursor = Cursors.Default;
-            StartAnim();
+            if (_hot != -1)
+            {
+                _hot = -1;
+                Cursor = Cursors.Default;
+                Invalidate();
+            }
             base.OnMouseLeave(e);
         }
 
@@ -187,9 +170,8 @@ namespace Voltide.UI
 
             if (hit == _rows.Count && _autostartEnabled)
             {
-                // Autostart row: flip the switch and let the host write the Run entry.
                 _autostartOn = !_autostartOn;
-                StartSwitchAnim();
+                Invalidate();
                 if (AutostartToggled != null) AutostartToggled(this, EventArgs.Empty);
             }
             else if (hit == _rows.Count + 1)
@@ -200,341 +182,209 @@ namespace Voltide.UI
             base.OnMouseClick(e);
         }
 
-        private void StartAnim()
-        {
-            if (_anim == null)
-            {
-                _anim = new System.Windows.Forms.Timer();
-                _anim.Interval = 16;
-                _anim.Tick += delegate
-                {
-                    bool moving = false;
-
-                    for (int i = 0; i < _hover.Length; i++)
-                    {
-                        float target = (i == _hot) ? 1f : 0f;
-                        float delta = target - _hover[i];
-
-                        if (Math.Abs(delta) < 0.01f)
-                        {
-                            _hover[i] = target;
-                            continue;
-                        }
-
-                        _hover[i] += delta * 0.35f;
-                        moving = true;
-                    }
-
-                    Invalidate();
-                    if (!moving) _anim.Stop();
-                };
-            }
-
-            if (!_anim.Enabled) _anim.Start();
-        }
-
         // -------------------------------------------------------------- paint
 
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
             float s = _scale;
 
-            using (SolidBrush bg = new SolidBrush(Bg))
-            using (GraphicsPath body = Round(new RectangleF(0f, 0f, Width, Height), Corner * s))
-            {
-                g.FillPath(bg, body);
-            }
+            using (SolidBrush bg = new SolidBrush(_pal.Bg))
+                g.FillRectangle(bg, 0f, 0f, Width, Height);
 
-            DrawHeader(g, s);
-            DrawRules(g, s);
+            using (GraphicsPath border = Round(
+                       new RectangleF(0.5f * s, 0.5f * s, Width - 1f * s, Height - 1f * s), MenuRadius * s))
+            using (Pen pen = new Pen(_pal.Border, Math.Max(1f, s)))
+                g.DrawPath(pen, border);
 
-            for (int i = 0; i < LineCount; i++)
-            {
-                DrawRow(g, s, i);
-            }
+            for (int i = 0; i < _rows.Count; i++) DrawDeviceRow(g, s, i);
+            DrawSeparator(g, s);
+            DrawAutostartRow(g, s, _rows.Count);
+            DrawQuitRow(g, s, _rows.Count + 1);
         }
 
-        private void DrawHeader(Graphics g, float s)
+        private void DrawDeviceRow(Graphics g, float s, int index)
         {
-            float h = HeaderH * s;
-            float r = Corner * s;
+            MenuRow row = _rows[index];
+            float top = RowTop(index) * s;
+            float h = DeviceRowH * s;
+            float rightEdge = (W - ContentPadX) * s;
 
-            // Only the top corners are rounded; the bottom edge meets the panel body.
-            using (GraphicsPath path = new GraphicsPath())
+            bool asleep = row.Kind == MenuRowKind.Asleep;
+            bool hasLevel = row.Percent.HasValue;
+            int pct = hasLevel ? row.Percent.Value : 0;
+
+            string value;
+            Color valueColor;
+            Color tone;
+            if (asleep)
             {
-                path.AddArc(0f, 0f, r * 2f, r * 2f, 180f, 90f);
-                path.AddArc(Width - r * 2f, 0f, r * 2f, r * 2f, 270f, 90f);
-                path.AddLine(Width, h, 0f, h);
-                path.CloseFigure();
+                value = hasLevel ? (pct + "% · 休眠") : "休眠中";
+                valueColor = _pal.Muted;
+                tone = _pal.Muted;
+            }
+            else
+            {
+                value = hasLevel ? (pct + "%") : "--";
+                tone = _pal.ToneFor(row.Percent, false);
+                valueColor = hasLevel ? tone : _pal.Muted;
+            }
 
-                using (LinearGradientBrush grad = new LinearGradientBrush(
-                    new RectangleF(0f, 0f, Width, h),
-                    GradCol[0], GradCol[GradCol.Length - 1], LinearGradientMode.Horizontal))
+            using (StringFormat measure = new StringFormat(StringFormat.GenericTypographic))
+            {
+                measure.FormatFlags |= StringFormatFlags.NoWrap;
+                SizeF vs = g.MeasureString(value, _font, int.MaxValue, measure);
+
+                float valueX = rightEdge - vs.Width;
+                float battX = valueX - BatteryGap * s - BatteryW * s;
+                float battY = top + (h - BatteryH * s) / 2f;
+                DrawBattery(g, s, battX, battY, hasLevel ? pct : -1, tone, asleep || row.GreyValue);
+
+                using (StringFormat rf = new StringFormat(StringFormat.GenericTypographic))
                 {
-                    ColorBlend blend = new ColorBlend();
-                    blend.Positions = GradPos;
-                    blend.Colors = GradCol;
-                    grad.InterpolationColors = blend;
+                    rf.Alignment = StringAlignment.Far;
+                    rf.LineAlignment = StringAlignment.Center;
+                    rf.FormatFlags |= StringFormatFlags.NoWrap;
+                    using (SolidBrush b = new SolidBrush(valueColor))
+                        g.DrawString(value, _font, b, new RectangleF(valueX - 2f * s, top, vs.Width + 4f * s, h), rf);
+                }
 
-                    g.FillPath(grad, path);
+                float nameX = ContentPadX * s;
+                float nameW = Math.Max(10f * s, battX - 8f * s - nameX);
+                using (StringFormat nf = new StringFormat())
+                {
+                    nf.Alignment = StringAlignment.Near;
+                    nf.LineAlignment = StringAlignment.Center;
+                    nf.Trimming = StringTrimming.EllipsisCharacter;
+                    nf.FormatFlags |= StringFormatFlags.NoWrap;
+                    using (SolidBrush b = new SolidBrush(asleep ? _pal.Muted : _pal.Text))
+                        g.DrawString(row.Name ?? "", _font, b, new RectangleF(nameX, top, nameW, h), nf);
                 }
             }
-
-            using (SolidBrush brush = new SolidBrush(Soft))
-            using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
-            {
-                sf.FormatFlags |= StringFormatFlags.NoWrap;
-                float baseline = 13.22f * s;
-                g.DrawString("VOLTIDE", _markFont, brush,
-                             ValueX * s, baseline - FontManager.Ascent(_markFont), sf);
-            }
         }
 
-        private void DrawRules(Graphics g, float s)
+        private void DrawBattery(Graphics g, float s, float x, float y, int percent, Color tone, bool stale)
         {
-            float top = (HeaderH - 0.15f) * s;
-            float bottom = Height - 1f * s;
-            float w = Math.Max(1f, RuleW * s);
+            float w = BatteryW * s;
+            float h = BatteryH * s;
+            float nubW = Math.Max(2f, w * 0.085f);
+            float bodyW = w - nubW - 1f * s;
+            float radius = Math.Max(1.5f, h * 0.26f);
+            Color outline = stale ? _pal.Muted : _pal.Text;
+            float stroke = Math.Max(1.2f, 1.2f * s);
 
-            using (SolidBrush brush = new SolidBrush(Rule))
+            using (GraphicsPath body = Round(new RectangleF(x, y, bodyW, h), radius))
+            using (Pen pen = new Pen(outline, stroke))
             {
-                g.FillRectangle(brush, RuleLeft * s, top, w, bottom - top);
-                g.FillRectangle(brush, RuleRight * s, top, w, bottom - top);
+                pen.LineJoin = LineJoin.Round;
+                g.DrawPath(pen, body);
+            }
+
+            float nubH = h * 0.42f;
+            using (GraphicsPath nub = Round(
+                       new RectangleF(x + bodyW + 0.4f * s, y + (h - nubH) / 2f, nubW, nubH), Math.Max(1f, 1.5f * s)))
+            using (SolidBrush nb = new SolidBrush(outline))
+                g.FillPath(nb, nub);
+
+            if (percent >= 0)
+            {
+                float inset = Math.Max(1.6f * s, h * 0.16f);
+                float innerW = bodyW - inset * 2f;
+                float innerH = h - inset * 2f;
+                float fw = innerW * Math.Min(1f, percent / 100f);
+                if (fw >= 1f)
+                {
+                    using (GraphicsPath fillPath = Round(
+                               new RectangleF(x + inset, y + inset, Math.Max(fw, 1f), innerH),
+                               Math.Max(1f, radius - inset * 0.6f)))
+                    using (SolidBrush fb = new SolidBrush(tone))
+                        g.FillPath(fb, fillPath);
+                }
             }
         }
 
-        private void DrawRow(Graphics g, float s, int index)
+        private void DrawSeparator(Graphics g, float s)
+        {
+            float y = SeparatorY * s;
+            using (Pen pen = new Pen(_pal.Separator, Math.Max(1f, s)))
+                g.DrawLine(pen, (ContentPadX - 4f) * s, y, (W - ContentPadX + 4f) * s, y);
+        }
+
+        private void DrawAutostartRow(Graphics g, float s, int index)
         {
             float top = RowTop(index) * s;
-            float h = RowH * s;
+            float h = ActionRowH * s;
 
-            // Row order: devices..., autostart, quit.
-            bool isAutostart = index == _rows.Count;
-            bool isQuit = index == _rows.Count + 1;
-            MenuRow row = (isQuit || isAutostart) ? null : _rows[index];
+            if (_hot == index) DrawHover(g, s, top, h);
 
-            // hover wash, kept faint so the grid stays intact
-            float hover = _hover[index];
-            if (hover > 0.01f)
+            DrawActionLabel(g, s, "开机启动", top, h, _autostartEnabled ? _pal.Text : _pal.Muted);
+            DrawToggle(g, s, top, h);
+        }
+
+        private void DrawQuitRow(Graphics g, float s, int index)
+        {
+            float top = RowTop(index) * s;
+            float h = ActionRowH * s;
+
+            if (_hot == index) DrawHover(g, s, top, h);
+
+            DrawActionLabel(g, s, "退出 Voltide", top, h, _pal.Text);
+        }
+
+        private void DrawActionLabel(Graphics g, float s, string text, float top, float h, Color color)
+        {
+            using (StringFormat nf = new StringFormat())
             {
-                int alpha = (int)(16f * hover);
-                using (SolidBrush wash = new SolidBrush(Color.FromArgb(alpha, 255, 255, 255)))
-                {
-                    g.FillRectangle(wash, 0f, top, Width, h);
-                }
-            }
-
-            int lift = (int)(20f * hover);
-
-            // hairlines at the top and bottom of the row
-            using (SolidBrush line = new SolidBrush(Rule))
-            {
-                float lw = Math.Max(1f, RuleW * s);
-                g.FillRectangle(line, 0f, top, Width, lw);
-                g.FillRectangle(line, 0f, top + h - lw, Width, lw);
-            }
-
-            using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
-            {
-                sf.FormatFlags |= StringFormatFlags.NoWrap;
-
-                if (isQuit)
-                {
-                    using (SolidBrush brush = new SolidBrush(Lift(Soft, lift)))
-                    {
-                        g.DrawString("退出应用", _cnFont, brush, TextX * s,
-                                     top + CjkBaseline * s - FontManager.Ascent(_cnFont), sf);
-                    }
-                    return;
-                }
-
-                if (isAutostart)
-                {
-                    // Label dims slightly when the host cannot write a Run entry
-                    // (dev build running under powershell.exe).
-                    Color label = _autostartEnabled ? Soft : Color.FromArgb(110, 110, 110);
-                    using (SolidBrush brush = new SolidBrush(Lift(label, lift)))
-                    {
-                        g.DrawString("开机启动", _cnFont, brush, TextX * s,
-                                     top + CjkBaseline * s - FontManager.Ascent(_cnFont), sf);
-                    }
-
-                    DrawSwitch(g, s, top, lift);
-                    return;
-                }
-
-                Color nameColor = row.Kind == MenuRowKind.Asleep ? Muted : NameCol;
-                Font nameFont = FitName(g, row.Name, (BarX - TextX - 4f) * s);
-                using (SolidBrush brush = new SolidBrush(Lift(nameColor, lift)))
-                {
-                    g.DrawString(row.Name, nameFont, brush, TextX * s,
-                                 top + LevelBaseline * s - FontManager.Ascent(nameFont), sf);
-                }
-
-                // Numeric values always use the Latin face, including the remembered
-                // level on a sleeping row — otherwise "48%" came out in 汉仪旗黑 and
-                // did not match the same digits above it. Only Chinese words belong
-                // to the CJK face.
-                bool numeric = row.Kind == MenuRowKind.Level
-                               || (row.GreyValue && row.Percent.HasValue);
-
-                if (numeric)
-                {
-                    using (SolidBrush brush = new SolidBrush(Lift(Tone(row), lift)))
-                    {
-                        g.DrawString(row.Value, _valueFont, brush, ValueX * s,
-                                     top + LevelBaseline * s - FontManager.Ascent(_valueFont), sf);
-                    }
-                }
-                else
-                {
-                    using (SolidBrush brush = new SolidBrush(Lift(Muted, lift)))
-                    {
-                        g.DrawString(row.Value, _cnFont, brush, ValueX * s,
-                                     top + CjkBaseline * s - FontManager.Ascent(_cnFont), sf);
-                    }
-                }
-            }
-
-            float barX = BarX * s;
-            float barY = top + BarY * s;
-            float barW = BarW * s;
-            float barH = BarH * s;
-            float radius = barH / 2f;
-
-            using (GraphicsPath back = Round(new RectangleF(barX, barY, barW, barH), radius))
-            using (SolidBrush backBrush = new SolidBrush(BarBack))
-            {
-                g.FillPath(backBrush, back);
-            }
-
-            if (row.Kind == MenuRowKind.Level && row.Percent.HasValue)
-            {
-                float fill = Math.Max(barH, barW * (row.Percent.Value / 100f));
-                using (GraphicsPath front = Round(new RectangleF(barX, barY, fill, barH), radius))
-                using (SolidBrush fillBrush = new SolidBrush(Lift(Tone(row), lift)))
-                {
-                    g.FillPath(fillBrush, front);
-                }
+                nf.Alignment = StringAlignment.Near;
+                nf.LineAlignment = StringAlignment.Center;
+                nf.FormatFlags |= StringFormatFlags.NoWrap;
+                using (SolidBrush b = new SolidBrush(color))
+                    g.DrawString(text, _font, b, new RectangleF(ContentPadX * s, top, 180f * s, h), nf);
             }
         }
 
-        /// <summary>
-        /// Drives the pill: knob slides and the track cross-fades grey -> green over
-        /// ~150 ms. Eased, not linear, so the knob settles instead of stopping dead.
-        /// </summary>
-        private void StartSwitchAnim()
+        private void DrawHover(Graphics g, float s, float top, float h)
         {
-            if (_switchAnim == null)
+            using (GraphicsPath p = Round(
+                       new RectangleF(SidePad * s, top + 1f * s, (W - 2f * SidePad) * s, h - 2f * s), ItemRadius * s))
+            using (SolidBrush b = new SolidBrush(_pal.Hover))
+                g.FillPath(b, p);
+        }
+
+        private void DrawToggle(Graphics g, float s, float top, float h)
+        {
+            float tw = ToggleW * s;
+            float th = ToggleH * s;
+            float tx = (W - ContentPadX) * s - tw;
+            float ty = top + (h - th) / 2f;
+            float radius = th / 2f;
+            float knobR = th * 0.28f;
+            float knobCx = _autostartOn ? tx + tw - th / 2f : tx + th / 2f;
+            float knobCy = ty + th / 2f;
+
+            if (_autostartOn)
             {
-                _switchAnim = new System.Windows.Forms.Timer();
-                _switchAnim.Interval = 16;
-                _switchAnim.Tick += delegate
+                using (GraphicsPath track = Round(new RectangleF(tx, ty, tw, th), radius))
+                using (SolidBrush tb = new SolidBrush(_autostartEnabled ? _pal.Accent : _pal.Muted))
+                    g.FillPath(tb, track);
+                using (SolidBrush kb = new SolidBrush(Color.White))
+                    g.FillEllipse(kb, knobCx - knobR, knobCy - knobR, knobR * 2f, knobR * 2f);
+            }
+            else
+            {
+                using (GraphicsPath track = Round(
+                           new RectangleF(tx + 0.5f * s, ty + 0.5f * s, tw - 1f * s, th - 1f * s), radius))
+                using (Pen pen = new Pen(_pal.Muted, Math.Max(1.2f, 1.4f * s)))
                 {
-                    float target = _autostartOn ? 1f : 0f;
-                    float delta = target - _switchT;
-
-                    if (Math.Abs(delta) < 0.02f)
-                    {
-                        _switchT = target;
-                        _switchAnim.Stop();
-                    }
-                    else
-                    {
-                        _switchT += delta * 0.32f;
-                    }
-
-                    Invalidate();
-                };
+                    g.DrawPath(pen, track);
+                }
+                using (SolidBrush kb = new SolidBrush(_pal.Muted))
+                    g.FillEllipse(kb, knobCx - knobR, knobCy - knobR, knobR * 2f, knobR * 2f);
             }
-
-            if (!_switchAnim.Enabled) _switchAnim.Start();
-        }
-
-        /// <summary>
-        /// The autostart pill: 28.7 x 9.02 with r=4.51, knob 4.51 at cy 15.
-        /// Off keeps the same geometry with a grey track and the knob on the left.
-        /// </summary>
-        private void DrawSwitch(Graphics g, float s, float rowTop, int lift)
-        {
-            const float TrackX = 210.81f;
-            const float TrackY = 10.49f;
-            const float TrackW = 28.7f;
-            const float TrackH = 9.02f;
-            const float KnobR = 4.51f;
-            const float KnobOnX = 235.01f;
-            const float KnobOffX = TrackX + KnobR;
-
-            float x = TrackX * s;
-            float y = rowTop + TrackY * s;
-            float w = TrackW * s;
-            float h = TrackH * s;
-            float radius = TrackH * s / 2f;
-
-            // Ease the raw progress so the knob decelerates into place.
-            float t = _switchT;
-            float eased = 1f - (1f - t) * (1f - t);
-
-            Color track;
-            if (!_autostartEnabled) track = Color.FromArgb(58, 58, 58);
-            else track = Mix(BarBack, Lift(Accent, lift), eased);
-
-            using (GraphicsPath path = Round(new RectangleF(x, y, w, h), radius))
-            using (SolidBrush brush = new SolidBrush(track))
-            {
-                g.FillPath(brush, path);
-            }
-
-            float knobR = KnobR * s;
-            float cx = (KnobOffX + (KnobOnX - KnobOffX) * eased) * s;
-            float cy = y + h / 2f;
-            Color knobColor = _autostartEnabled ? Color.White : Color.FromArgb(140, 140, 140);
-
-            using (SolidBrush knob = new SolidBrush(knobColor))
-            {
-                g.FillEllipse(knob, cx - knobR, cy - knobR, knobR * 2f, knobR * 2f);
-            }
-        }
-
-        private static Color Mix(Color a, Color b, float t)
-        {
-            return Color.FromArgb(
-                (int)(a.R + (b.R - a.R) * t),
-                (int)(a.G + (b.G - a.G) * t),
-                (int)(a.B + (b.B - a.B) * t));
-        }
-
-        /// <summary>
-        /// Names sit between the left rule and the progress bar. A long one shrinks
-        /// rather than sliding under the bar, and CJK names switch to the Chinese face.
-        /// </summary>
-        private Font FitName(Graphics g, string text, float avail)
-        {
-            bool cjk = CardRenderer.HasCjk(text);
-            FontKind kind = cjk ? FontKind.Chinese : FontKind.MontserratMedium;
-
-            float px = 20f * _scale;
-            Font font = FontManager.Get(kind, px);
-            if (string.IsNullOrEmpty(text)) return font;
-
-            float width;
-            using (StringFormat sf = cjk
-                       ? new StringFormat()
-                       : new StringFormat(StringFormat.GenericTypographic))
-            {
-                width = g.MeasureString(text, font, int.MaxValue, sf).Width;
-            }
-
-            if (width > avail && width > 0f)
-            {
-                font = FontManager.Get(kind, Math.Max(13f * _scale, px * (avail / width)));
-            }
-
-            return font;
         }
 
         // ------------------------------------------------------------ helpers
@@ -559,30 +409,10 @@ namespace Voltide.UI
             return p;
         }
 
-        /// <summary>Menu percentages follow the same green/amber/red tiers as the cards.</summary>
-        private static Color Tone(MenuRow row)
-        {
-            if (row == null) return Accent;
-            if (row.GreyValue) return Muted;
-            return row.Percent.HasValue ? CardRenderer.PrimaryFor(row.Percent.Value) : Accent;
-        }
-
-        private static Color Lift(Color c, int amount)
-        {
-            return Color.FromArgb(
-                Math.Min(255, c.R + amount),
-                Math.Min(255, c.G + amount),
-                Math.Min(255, c.B + amount));
-        }
-
         protected override void Dispose(bool disposing)
         {
-            if (disposing && _anim != null)
-            {
-                _anim.Stop();
-                _anim.Dispose();
-                _anim = null;
-            }
+            // _font comes from FluentFont's process-wide cache and must not be
+            // disposed here: the main panel shares the same instance.
             base.Dispose(disposing);
         }
     }
@@ -612,7 +442,6 @@ namespace Voltide.UI
             ShowInTaskbar = false;
             TopMost = true;
             DoubleBuffered = true;
-            BackColor = Color.FromArgb(15, 15, 15);
             Padding = Padding.Empty;
         }
 
@@ -621,7 +450,8 @@ namespace Voltide.UI
             get
             {
                 CreateParams cp = base.CreateParams;
-                cp.ExStyle |= 0x00000080;   // WS_EX_TOOLWINDOW: keep it out of Alt+Tab
+                cp.ExStyle |= 0x00000080;    // WS_EX_TOOLWINDOW: keep it out of Alt+Tab
+                cp.ClassStyle |= 0x00020000; // CS_DROPSHADOW: native-style soft shadow
                 return cp;
             }
         }

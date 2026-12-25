@@ -174,6 +174,54 @@ public interface IDeviceProvider
 - **刷新间隔** —— 面板底部的三个选项（`15s / 30s / 90s`），默认 90 秒。面板隐藏到托盘后，刷新放慢至 5 分钟。
 - **开机自启** —— 托盘菜单中的开关。写入当前用户的启动项，无需提权。
 
+## 外部快照通道（`--json` / `--query`）
+
+Voltide 可以把当前快照交给外部程序读取，不需要打开面板，也不依赖本仓库之外的任何组件。
+
+```powershell
+# 一次性完整读取：把当前快照以 UTF-8 JSON 写到标准输出，然后退出
+.\Voltide.exe --json
+
+# 询问正在运行的托盘：毫秒级返回；托盘未运行或快照为空时自动回退到 --json
+.\Voltide.exe --query
+```
+
+`--json` 每次都是完整读取（各适配器按 provider 并发、同一 provider 内串行执行，发现与读取各 4.5 秒封顶），适合定时轮询。托盘正在运行时，`--query` 走命名管道 `Voltide.Snapshot.v1`（请求一行 `GET`，连接+读取合计 400 毫秒超时），比完整读取快一个数量级；托盘未运行、超时、快照为空或应答不完整时自动回退到完整读取，调用方总能拿到数据。
+
+JSON 契约（完整字段表见 [docs/snapshot-channel.md](docs/snapshot-channel.md)）：
+
+```json
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-25T10:00:00Z",
+  "devices": [
+    {
+      "id": "logi-046d-c077",
+      "name": "G304",
+      "model": "G304",
+      "percent": 87,
+      "charging": false,
+      "chargingKnown": true,
+      "online": true,
+      "stale": false,
+      "sleeping": false,
+      "transport": "2.4G",
+      "detail": "2.4G",
+      "error": null
+    }
+  ]
+}
+```
+
+要点：
+
+- `percent` 为 `null` 表示「在线但这次没有读到数值」，不要当成 0，也不要当成缓存值。
+- `stale` 为 `true` 时，`percent` 来自缓存（最近一次成功读取或适配器自己的休眠回放，最多 10 分钟内的 lastgood 缓存），`detail` 会带 `缓存 HH:mm`；消费方应连同时间一起标注，不能当作实时值展示。
+- `updatedAt` 是快照采集完成的时间，不是应答时间；托盘隐藏时 5 分钟才刷新一次，`--query` 的 `updatedAt` 可能早于当前时间。
+- `schemaVersion` 目前恒为 `1`；字段只增不改，新增字段时保持向后兼容。
+- 输出为纯 ASCII（非 ASCII 字符转义成 `\uXXXX`），任何代码页下解析结果一致；写出时不含 BOM。
+- 托盘为管道设置显式 ACL：仅当前用户、SYSTEM、Administrators 可读写；`--query` 连接后还会校验服务端进程属主是当前用户，拒绝其它账户注册的同名管道，校验失败则回退到完整读取。
+
 ## 系统要求
 
 - Windows 10 1903 或更高版本，或 Windows 11

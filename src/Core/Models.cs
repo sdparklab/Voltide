@@ -50,6 +50,10 @@ namespace Voltide.Core
         /// keystrokes / mouse moves). The card stays on screen with its last value.
         /// </summary>
         public bool Sleeping;
+        // True when Percent came from an earlier successful read rather than
+        // this refresh. Consumers must label it (and its time) instead of
+        // presenting it as a live value.
+        public bool Stale;
         /// <summary>
         /// 设备明确回报"已充满"（接电且达到上限）。与 Charging 区分：
         /// 部分设备在充满后会停止报充电位，只靠 Charging 会误显示为放电。

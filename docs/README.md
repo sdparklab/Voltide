@@ -19,3 +19,9 @@ powershell -ExecutionPolicy Bypass -File tools\shot.ps1
 ```
 
 The tray menu has to be captured manually — Win+Shift+S, then crop to the popup.
+
+## Documents
+
+| File | Contents |
+|---|---|
+| `snapshot-channel.md` | External snapshot channel contract: `--json` / `--query`, JSON schema and field table, named pipe protocol, `lastgood` cache, security |

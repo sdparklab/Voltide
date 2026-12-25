@@ -32,6 +32,19 @@ namespace Voltide.UI
         {
             _manager = new DeviceManager();
 
+            // Serve external callers from the live snapshot: a fresh process per
+            // poll would pay for a full device read, this answers in milliseconds.
+            SnapshotBridge.StartServer(delegate()
+            {
+                DateTime collectedAt;
+                List<DeviceSnapshot> snapshot = _manager.Snapshot(out collectedAt);
+                // updatedAt is the time the data was collected, not the time of
+                // this request: a hidden tray refreshes every 5 minutes, and a
+                // consumer must be able to see the snapshot's age.
+                if (collectedAt == default(DateTime)) collectedAt = DateTime.Now;
+                return SnapshotBridge.BuildJson(snapshot, collectedAt);
+            });
+
             _form = new MainForm(_manager);
             _form.FormClosing += delegate(object s, FormClosingEventArgs e)
             {

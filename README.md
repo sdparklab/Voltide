@@ -86,6 +86,7 @@
 | LEADJOY | Saber Plus | `4131:3519` | 0xFF80 厂商集合 |
 | FLYDIGI 飞智 | Vader 5 Pro | `37D7:2401` | 0xFF80 厂商集合 |
 | ZOWIE | EC2-DW | `04A5:800A` / `04A5:800D` | 64 字节 Feature |
+| 蓝牙 BLE | 任何支持标准电池服务（0x180F / 0x2A19）的已配对蓝牙外设 | BLE GATT | 通用电池服务 |
 
 > **致谢**
 >
@@ -191,6 +192,8 @@ powershell -ExecutionPolicy Bypass -File pack.ps1 -Target dist
 
 三款字体以清单资源的形式嵌入可执行文件，因此产物为单个文件。
 
+蓝牙适配器使用 Windows 10/11 自带的 WinRT 元数据编译，**不需要安装 Windows SDK**。构建脚本按三级回退选择元数据：优先使用 `C:\Windows\System32\WinMetadata`（需要 `Windows.Foundation.winmd`、`Windows.Devices.winmd`、`Windows.Storage.winmd` 三项齐全）；若缺失则回退到 Windows SDK 的 `C:\Program Files (x86)\Windows Kits\10\UnionMetadata\<版本>\Windows.winmd`；两者都不存在时，`build.ps1` 才以 `NO_BLE` 条件编译跳过蓝牙适配器，其余功能照常构建。
+
 ## 协议说明
 
 这些协议均非厂商公开。各帧格式已写在对应适配器的文件头注释中。
@@ -215,6 +218,9 @@ powershell -ExecutionPolicy Bypass -File pack.ps1 -Target dist
 - 迈丛 K99 v2 与 G75 Pro 共用 `3554:FA09`，且固件不提供可区分的型号字段，因此 G75 Pro 会显示为 K99 v2。
 - ATK A9 Air 大师+ 与 F1 V3 Ultimate+ 共用 `373B:1278`，现有协议无法区分两者，统一显示为 A9 Air。
 - XInput 手柄只能读到**四档**电量（满 100% / 中 50% / 低 20% / 空 5%），不是精确百分比。卡片详情会标注 `XInput 四档`，避免误读为实测值。
+- **蓝牙适配器仅枚举 BLE 设备**：经典蓝牙（Classic Bluetooth）外设不在枚举范围内。
+- 标准电池服务不提供充电位，因此蓝牙设备的充电状态不可知（`ChargingKnown = false`），卡片不会显示「充电中」。
+- 蓝牙设备休眠时不会展示 Windows 缓存的历史电量，只保留最后一次实测读数；缓存值不会伪装成当前值。
 
 ## 许可
 

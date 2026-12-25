@@ -21,6 +21,64 @@ $opts = @(
     '/r:System.Windows.Forms.dll'
 )
 
+# The Bluetooth provider uses the Windows Runtime projections (BluetoothLEDevice,
+# GATT). Those are OS components shipped with Windows 10/11, not NuGet packages:
+# the .winmd files are compile-time metadata. A Windows SDK is NOT required - the
+# per-feature metadata under System32 is enough.
+#
+# AsTask()/await are avoided inside the provider, so System.Runtime.WindowsRuntime.dll
+# (which needs the unified Windows.winmd metadata) is deliberately NOT referenced.
+$fxDir = Split-Path -Parent $csc
+$sysWinMeta = Join-Path $env:WINDIR 'System32\WinMetadata'
+$bleRefs = @()
+$bleState = ''
+
+$foundationWinmd = Join-Path $sysWinMeta 'Windows.Foundation.winmd'
+$devicesWinmd    = Join-Path $sysWinMeta 'Windows.Devices.winmd'
+$storageWinmd    = Join-Path $sysWinMeta 'Windows.Storage.winmd'
+
+if ((Test-Path $foundationWinmd) -and (Test-Path $devicesWinmd) -and (Test-Path $storageWinmd)) {
+    # Per-feature metadata shipped with the OS. DataReader lives in
+    # Windows.Storage.Streams, whose metadata is Windows.Storage.winmd.
+    # All three are required: a partial set would compile the provider without
+    # the Storage reference and fail with CS0234 instead of falling back.
+    $bleRefs += "/r:$foundationWinmd"
+    $bleRefs += "/r:$devicesWinmd"
+    $bleRefs += "/r:$storageWinmd"
+
+    $bleState = 'Bluetooth provider: enabled (System32 WinMetadata)'
+}
+else {
+    # Fallback: the unified metadata from a Windows SDK, newest version wins.
+    # Never mix it with the System32 files - both define the same WinRT types,
+    # and csc reports duplicate type errors.
+    $winmdRoot = 'C:\Program Files (x86)\Windows Kits\10\UnionMetadata'
+    $winmd = Get-ChildItem $winmdRoot -Directory -ErrorAction SilentlyContinue |
+             Where-Object { $_.Name -match '^\d+(\.\d+)+$' } |
+             Sort-Object { [version]$_.Name } -Descending |
+             ForEach-Object { Join-Path $_.FullName 'Windows.winmd' } |
+             Where-Object { Test-Path $_ } |
+             Select-Object -First 1
+
+    if ($winmd) {
+        $bleRefs += "/r:$winmd"
+        $bleState = 'Bluetooth provider: enabled (Windows SDK UnionMetadata)'
+    }
+}
+
+if ($bleRefs.Count -gt 0) {
+    $bleRefs += "/r:$(Join-Path $fxDir 'System.Runtime.dll')"
+    $bleRefs += "/r:$(Join-Path $fxDir 'System.Runtime.InteropServices.WindowsRuntime.dll')"
+    $opts += $bleRefs
+}
+else {
+    # No WinRT metadata anywhere: build the rest without the Bluetooth provider.
+    $opts += '/define:NO_BLE'
+    $bleState = 'Bluetooth provider: disabled (no WinMetadata, NO_BLE)'
+}
+
+Write-Host $bleState
+
 $gui  = Join-Path $root 'Voltide.exe'
 $test = Join-Path $root 'Voltide-Test.exe'
 $ico  = Join-Path $root 'app.ico'

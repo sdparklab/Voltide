@@ -10,6 +10,7 @@ Fonts/
 
 # Runtime artefacts
 Voltide-error.txt
+run-error.txt
 *.pcap
 *.log
 

@@ -66,6 +66,9 @@ namespace Voltide.Core
             _providers.Add(new LeadjoyProvider());
             _providers.Add(new RazerProvider());
             _providers.Add(new HeadsetProvider());
+#if !NO_BLE
+            _providers.Add(new BluetoothBatteryProvider());
+#endif
         }
 
         public List<DeviceSnapshot> Snapshot()

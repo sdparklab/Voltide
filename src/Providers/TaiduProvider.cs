@@ -6,11 +6,15 @@ using Voltide.Interop;
 namespace Voltide.Providers
 {
     /// <summary>
-    /// TAIDU (钛度) 2.4G mice, e.g. TSG809.
+    /// YJX-CHIP 2.4G mice, e.g. TAIDU (钛度) TSG809 and MLOONG (名龙) MX301.
     ///
     /// Protocol reverse-engineered from TAIDU's official WebHID driver
-    /// (https://l2a22.yjx2012.com/) and verified on a real receiver
-    /// (VID 0xA8A5, PID 0x2255, product "USB Receiver", mfr "YJX-CHIP"):
+    /// (https://l2a22.yjx2012.com/) and verified on real receivers
+    /// (VID 0xA8A5, PID 0x2255; mfr "YJX-CHIP"):
+    ///   - TAIDU TSG809: product "USB Receiver"
+    ///   - MLOONG MX301: product "ML MX301_2.4G"
+    /// Both share the same USB identity and battery protocol, so the HID
+    /// product string is used to tell them apart (see ResolveIdentity).
     ///
     ///   Target collection: usage page 0xFF01, usage 0x10, 65-byte in/out.
     ///   The official driver filters the same collection (usagePage 65281,
@@ -76,12 +80,17 @@ namespace Voltide.Providers
             {
                 HidDeviceInfo h = kv.Value;
 
+                string brand;
+                string model;
+                string idPrefix;
+                ResolveIdentity(h.ProductId, h.ProductName, out brand, out model, out idPrefix);
+
                 DeviceInfo d = new DeviceInfo();
-                d.Id = "taidu-" + kv.Key;
-                d.Brand = "TAIDU";
-                d.Model = ResolveModel(h.ProductId, h.ProductName);
-                d.Name = "TAIDU " + d.Model;
-                d.ShortModel = d.Model;
+                d.Id = idPrefix + kv.Key;
+                d.Brand = brand;
+                d.Model = model;
+                d.Name = brand + " " + model;
+                d.ShortModel = model;
                 d.Kind = DeviceKind.Mouse;
                 d.VendorId = h.VendorId;
                 d.ProductId = h.ProductId;
@@ -199,13 +208,29 @@ namespace Voltide.Providers
             return sb.ToString().Trim();
         }
 
-        private static string ResolveModel(ushort pid, string productName)
+        /// <summary>
+        /// Several YJX-CHIP receivers share VID 0xA8A5 / PID 0x2255, so the
+        /// HID product string is the only reliable way to name the model.
+        /// Verified on "ML MX301_2.4G" (MLOONG MX301) at 45% and on
+        /// "USB Receiver" (TAIDU TSG809).
+        /// </summary>
+        private static void ResolveIdentity(ushort pid, string productName,
+            out string brand, out string model, out string idPrefix)
         {
-            if (pid == 0x2255) return "TSG809";   // receiver verified with a TSG809
-            if (!string.IsNullOrEmpty(productName) &&
-                productName.IndexOf("TSG809", StringComparison.OrdinalIgnoreCase) >= 0)
-                return "TSG809";
-            return "Mouse";
+            string name = productName ?? "";
+            if (name.IndexOf("MX301", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                brand = "MLOONG";
+                model = "MX301";
+                idPrefix = "mloong-mx301-";
+                return;
+            }
+
+            brand = "TAIDU";
+            idPrefix = "taidu-";
+            if (pid == 0x2255) model = "TSG809";   // receiver verified with a TSG809
+            else if (name.IndexOf("TSG809", StringComparison.OrdinalIgnoreCase) >= 0) model = "TSG809";
+            else model = "Mouse";
         }
     }
 }

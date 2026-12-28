@@ -71,7 +71,8 @@
 | 索尼 SONY | INZONE H5（耳机） | `054C:0EBF` | 64 字节，0xFF00 |
 | 华硕 ROG | AZOTH EXTREME（夜魔 Extreme） | `0B05:1ACE` | 64 字节帧；Omni 键鼠分离（实验性） |
 | 华硕 ROG | Delta II、Pelta | VID `0B05` | 64 字节，0xFF00 |
-| 泰度 TAIDU | TSG809 | VID `A8A5` | 厂商自定义 |
+| 泰度 TAIDU | TSG809 | VID `A8A5`（产品串 `USB Receiver`） | 65 字节，0x55/0x30 查询 |
+| 名龙 MLOONG | MX301 | `A8A5:2255`（产品串 `ML MX301_2.4G`） | 65 字节，0x55/0x30 查询，与泰度同协议 |
 | IMECOO | P1 | `3554:FB34` | 17 字节 |
 | Xbox | Series X\|S、8BitDo 等 XInput 手柄 | 槽位 0–3 | 四档电量 |
 | 雷蛇 Razer | 毒蝰、炼狱蝰蛇、巴塞利斯蛇等 24 款无线鼠标 | VID `1532` | 91 字节 Feature |
@@ -214,6 +215,7 @@ powershell -ExecutionPolicy Bypass -File pack.ps1 -Target dist
 - 迈丛与狼蛛共用 USB 标识（`3554:FA09`）。目前仅适配迈丛的查询协议，狼蛛键盘可能被识别为迈丛型号，读数也可能不正确。两者需要通过监听设备主动上报来区分，尚未实现。
 - 迈丛 K99 v2 与 G75 Pro 共用 `3554:FA09`，且固件不提供可区分的型号字段，因此 G75 Pro 会显示为 K99 v2。
 - ATK A9 Air 大师+ 与 F1 V3 Ultimate+ 共用 `373B:1278`，现有协议无法区分两者，统一显示为 A9 Air。
+- 泰度 TSG809 与名龙 MX301 共用 `A8A5:2255`，但可通过 HID 产品字符串区分（`USB Receiver` 与 `ML MX301_2.4G`），且两者电量协议相同，已在真实硬件上验证。
 - XInput 手柄只能读到**四档**电量（满 100% / 中 50% / 低 20% / 空 5%），不是精确百分比。卡片详情会标注 `XInput 四档`，避免误读为实测值。
 
 ## 许可

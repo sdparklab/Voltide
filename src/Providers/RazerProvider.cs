@@ -73,7 +73,8 @@ namespace Voltide.Providers
             0x00B3, // HyperPolling Wireless Dongle
             0x009A, // Pro Click Mini (receiver)
             0x005A, // Lancehead (receiver)
-            0x0045  // Mamba Chroma (receiver)
+            0x0045, // Mamba Chroma (receiver)
+            0x0094  // Orochi V2 (receiver)
         };
 
         private static readonly Dictionary<string, bool> ProbeCache = new Dictionary<string, bool>();
@@ -144,10 +145,13 @@ namespace Voltide.Providers
 
             try
             {
-                byte[] request = BuildReport(0x07, 0x80, new byte[] { 0x00, 0x00 }, 0xEE);
+                // 事务号必须小于 0x80：Orochi V2 接收器对 0xEE 直接回 status 4
+                // （超时、数据全 0），探测会因此把它误判为不支持的设备。
+                byte tx = 0x20;
+                byte[] request = BuildReport(0x07, 0x80, new byte[] { 0x00, 0x00 }, tx);
                 if (!HidNative.HidD_SetFeature(handle, request, ReportLength)) return -1;
 
-                byte[] reply = WaitFor(handle, 0xEE, 200);
+                byte[] reply = WaitFor(handle, tx, 200);
                 if (reply == null) return -1;
                 if (reply[0] == StatusOk && reply[5] >= 2) return 1;
                 return 0;

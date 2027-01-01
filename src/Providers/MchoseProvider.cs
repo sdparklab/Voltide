@@ -27,9 +27,11 @@ namespace Voltide.Providers
     public class MchoseProvider : IDeviceProvider
     {
         private const ushort MchoseVid = 0x3554;
-        // G98 V2 使用 SINOWEALTH 接收器，VID 为 41E4，帧格式与 K99 完全一致，
+        // G98 V2 / G87 使用 SINOWEALTH 接收器，VID 为 41E4，帧格式与 K99 完全一致，
         // 只是 USB 身份不同。实测帧：13 4A 01 00 02 37 ...（0x37 = 55%）。
+        // G87 的接收器（41E4:2001）只报 "MCHOSE 2.4G Wireless"，靠 PID 区分型号。
         private const ushort SinowealthVid = 0x41E4;
+        private const ushort G87Pid = 0x2001;
         private const ushort G98V2Pid = 0x2004;
         private const byte ReportId = 0x13;
         private const byte CmdBattery = 0x4A;
@@ -45,9 +47,10 @@ namespace Voltide.Providers
             {
                 // Z75S uses a SINOWEALTH receiver (258A:01BB) with the same 20-byte protocol.
                 bool z75s = h.VendorId == 0x258A && h.ProductId == 0x01BB;
-                // G98 V2 同样使用 SINOWEALTH 接收器，20 字节协议一致。
-                bool g98 = h.VendorId == SinowealthVid && h.ProductId == G98V2Pid;
-                if (h.VendorId != MchoseVid && !z75s && !g98) continue;
+                // G98 V2 / G87 同样使用 SINOWEALTH 接收器，20 字节协议一致。
+                bool sinowealth = h.VendorId == SinowealthVid &&
+                                  (h.ProductId == G98V2Pid || h.ProductId == G87Pid);
+                if (h.VendorId != MchoseVid && !z75s && !sinowealth) continue;
                 if (h.UsagePage != 0xFF02) continue;      // vendor collection
                 if (h.InputReportLength != 20) continue;
                 if (h.OutputReportLength != 20) continue;
@@ -227,6 +230,8 @@ namespace Voltide.Providers
             // G98 V2 接收器只报 "MCHOSE 2.4G Wireless"，不映射会退化成该串。
             // 0xFA09 不在此映射：G75 Pro / GX87 共用它且会给出可用产品名，保持回退逻辑。
             if (device.VendorId == SinowealthVid && device.ProductId == G98V2Pid) return "G98 V2";
+            // G87 接收器同样只报 "MCHOSE 2.4G Wireless"。
+            if (device.VendorId == SinowealthVid && device.ProductId == G87Pid) return "G87";
 
             string product = device.ProductName;
 
